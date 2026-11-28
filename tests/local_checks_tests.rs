@@ -383,6 +383,48 @@ fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     }
 }
 
+/// Checks coverage defaults when Cargo already uses a caller-selected wrapper.
+#[test]
+fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
+    let dir = fixture("tasks = ['coverage']\n");
+    let cargo_home = dir.path().join("cargo-home");
+    fs::create_dir(&cargo_home).expect("Cargo home");
+    fs::write(cargo_home.join("config.toml"), "[build]\nrustc-wrapper = 'sccache'\n").expect("Cargo wrapper config");
+    script(&dir, "cargo", "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n");
+    script(
+        &dir,
+        "rs-infra-coverage",
+        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$SCCACHE_ALLOW_INCREMENTAL\"\n",
+    );
+    let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH"));
+    for (wrapper, explicit, expected) in [
+        (None, None, "|1|1"),
+        (Some("caller-sccache"), None, "caller-sccache|1|1"),
+        (Some("caller-sccache"), Some("cache"), "caller-sccache|1|cache"),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
+        command
+            .args(["--project", dir.path().to_str().expect("path"), "check"])
+            .env("PATH", &path)
+            .env("CARGO_HOME", &cargo_home)
+            .env("CARGO_TARGET_DIR", dir.path().join("target"))
+            .env("RS_INFRA_SCCACHE", "1")
+            .env_remove("RS_INFRA_BIN_DIR")
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("SCCACHE_ALLOW_INCREMENTAL");
+        if let Some(wrapper) = wrapper {
+            command.env("RUSTC_WRAPPER", wrapper);
+        }
+        if let Some(explicit) = explicit {
+            command.env("SCCACHE_ALLOW_INCREMENTAL", explicit);
+        }
+        let output = command.output().expect("CLI");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.lines().any(|line| line == expected), "unexpected coverage environment: {stdout}");
+    }
+}
+
 #[test]
 fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     let dir = fixture("tasks = ['project-hook', 'feature-matrix', 'coverage']\n");

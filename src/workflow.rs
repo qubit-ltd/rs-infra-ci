@@ -111,6 +111,9 @@ pub fn jobs(tasks: &[Task], tools: &ToolConfig) -> Result<Vec<JobSpec>> {
                 };
                 for command in &mut job.commands {
                     command.env.insert("CARGO_INCREMENTAL".into(), "1".into());
+                    if std::env::var_os("SCCACHE_ALLOW_INCREMENTAL").is_none() {
+                        command.env.insert("SCCACHE_ALLOW_INCREMENTAL".into(), "1".into());
+                    }
                     command.env.insert(rust_flags.0.into(), rust_flags.1.clone());
                 }
             }
