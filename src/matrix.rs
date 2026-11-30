@@ -20,7 +20,10 @@ use serde_json::json;
 
 use crate::CommandSpec;
 use crate::Task;
-use crate::execution::{Execution, cargo_target_directory};
+use crate::execution::Execution;
+use crate::execution::borrowed_cargo_target_dir;
+use crate::execution::cargo_target_directory;
+use crate::execution::reuse_cargo_target_dir;
 use crate::local;
 use crate::local_config::LocalConfig;
 
@@ -256,7 +259,11 @@ fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) 
 /// * `project` - Project directory for the matrix.
 /// * `config` - Local CI configuration.
 pub(crate) fn plan(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSpec>> {
-    let target = cargo_target_directory(project)?.join("infra-feature-matrix");
+    let target = if reuse_cargo_target_dir() {
+        borrowed_cargo_target_dir()?
+    } else {
+        cargo_target_directory(project)?.join("infra-feature-matrix")
+    };
     checks(project, config)?
         .iter()
         .map(|check| commands(project, config, check, &target))
@@ -326,10 +333,13 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
             .with_context(|| format!("unknown matrix check: {name}"))?;
         checks = vec![check];
     }
-    let target = execution.target_directory().join("infra-feature-matrix");
-    std::fs::create_dir_all(&target)
-        .with_context(|| format!("failed to create matrix target {}", target.display()))?;
-    let result = (|| -> Result<()> {
+    let target = if reuse_cargo_target_dir() {
+        execution.target_directory().to_path_buf()
+    } else {
+        execution.target_directory().join("infra-feature-matrix")
+    };
+    std::fs::create_dir_all(&target).with_context(|| format!("failed to create matrix target {}", target.display()))?;
+    (|| -> Result<()> {
         let lock = project.join("Cargo.lock");
         let baseline = match std::fs::read(&lock) {
             Ok(bytes) => Some(bytes),
@@ -387,8 +397,7 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
             result?;
         }
         Ok(())
-    })();
-    result
+    })()
 }
 
 /// Plans the project's validated feature checks as a GitHub Actions matrix.
@@ -428,6 +437,8 @@ pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}"))),
+        (Err(error), Err(cleanup_error)) => {
+            Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}")))
+        }
     }
 }

@@ -11,8 +11,10 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -28,8 +30,15 @@ static EXECUTION_NONCE: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Execution {
     /// Whether this invocation configured sccache.
     compiler_cache: bool,
+    /// Directory used to validate cleanup of an isolated target; borrowed mode
+    /// stores the caller-owned target directory here.
     target_parent: PathBuf,
+    /// Cargo target directory assigned to child commands for this invocation.
     target_directory: PathBuf,
+    /// Whether the target directory belongs to the caller and must be
+    /// preserved.
+    borrowed_target: bool,
+    /// Whether cleanup has already removed the isolated target directory.
     cleaned: bool,
 }
 
@@ -62,17 +71,34 @@ impl Execution {
             }
             available
         };
+        if reuse_cargo_target_dir() {
+            let target_directory = borrowed_cargo_target_dir()?;
+            return Ok(Self {
+                compiler_cache,
+                target_parent: target_directory.clone(),
+                target_directory,
+                borrowed_target: true,
+                cleaned: false,
+            });
+        }
         let target_parent = cargo_target_directory(project)?.join("rs-infra-ci");
         std::fs::create_dir_all(&target_parent)
             .with_context(|| format!("failed to create Cargo target parent {}", target_parent.display()))?;
-        let target_parent = target_parent.canonicalize()
+        let target_parent = target_parent
+            .canonicalize()
             .with_context(|| format!("failed to resolve Cargo target parent {}", target_parent.display()))?;
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let nonce = EXECUTION_NONCE.fetch_add(1, Ordering::Relaxed);
         let target_directory = target_parent.join(format!("run-{}-{timestamp}-{nonce}", std::process::id()));
         std::fs::create_dir(&target_directory)
             .with_context(|| format!("failed to create Cargo target {}", target_directory.display()))?;
-        Ok(Self { compiler_cache, target_parent, target_directory, cleaned: false })
+        Ok(Self {
+            compiler_cache,
+            target_parent,
+            target_directory,
+            borrowed_target: false,
+            cleaned: false,
+        })
     }
 
     /// Applies cache settings to the child and its descendants.
@@ -109,15 +135,31 @@ impl Execution {
         }
     }
 
+    /// Returns the Cargo target directory assigned to child commands.
     pub(crate) fn target_directory(&self) -> &Path {
         &self.target_directory
     }
 
+    /// Removes this invocation's isolated target directory.
+    ///
+    /// Caller-owned target directories are preserved and treated as already
+    /// cleaned. Isolated directories are removed only when they remain under
+    /// the expected parent and have the expected run-specific name.
     pub(crate) fn cleanup(&mut self) -> Result<()> {
+        if self.borrowed_target {
+            self.cleaned = true;
+            return Ok(());
+        }
         if self.target_directory.parent() != Some(self.target_parent.as_path())
-            || !self.target_directory.file_name().is_some_and(|name| name.to_string_lossy().starts_with("run-"))
+            || !self
+                .target_directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("run-"))
         {
-            bail!("refusing to clean unexpected Cargo target {}", self.target_directory.display());
+            bail!(
+                "refusing to clean unexpected Cargo target {}",
+                self.target_directory.display()
+            );
         }
         std::fs::remove_dir_all(&self.target_directory)
             .with_context(|| format!("unable to clean Cargo target {}", self.target_directory.display()))?;
@@ -126,25 +168,72 @@ impl Execution {
     }
 }
 
+/// Cleans up an isolated target directory if explicit cleanup has not
+/// completed successfully.
 impl Drop for Execution {
+    /// Removes an isolated target directory while preserving caller-owned
+    /// targets and targets whose cleanup already completed.
     fn drop(&mut self) {
-        if self.cleaned {
+        if self.cleaned || self.borrowed_target {
             return;
         }
         if self.target_directory.parent() != Some(self.target_parent.as_path())
-            || !self.target_directory.file_name().is_some_and(|name| name.to_string_lossy().starts_with("run-"))
+            || !self
+                .target_directory
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("run-"))
         {
-            eprintln!("rs-infra-ci: refusing to clean unexpected Cargo target {}", self.target_directory.display());
+            eprintln!(
+                "rs-infra-ci: refusing to clean unexpected Cargo target {}",
+                self.target_directory.display()
+            );
             return;
         }
         if let Err(error) = std::fs::remove_dir_all(&self.target_directory)
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            eprintln!("rs-infra-ci: unable to clean Cargo target {}: {error}", self.target_directory.display());
+            eprintln!(
+                "rs-infra-ci: unable to clean Cargo target {}: {error}",
+                self.target_directory.display()
+            );
         }
     }
 }
 
+/// Whether the caller explicitly asked Cargo commands to borrow its target.
+pub(crate) fn reuse_cargo_target_dir() -> bool {
+    std::env::var_os("RS_INFRA_REUSE_CARGO_TARGET_DIR").is_some_and(|value| value == "1")
+}
+
+/// Returns the required existing absolute target directory supplied by the
+/// caller.
+pub(crate) fn borrowed_cargo_target_dir() -> Result<PathBuf> {
+    let value = std::env::var_os("CARGO_TARGET_DIR")
+        .context("RS_INFRA_REUSE_CARGO_TARGET_DIR=1 requires an existing absolute CARGO_TARGET_DIR")?;
+    let path = PathBuf::from(value);
+    if !path.is_absolute() || !path.is_dir() {
+        bail!(
+            "RS_INFRA_REUSE_CARGO_TARGET_DIR=1 requires an existing absolute CARGO_TARGET_DIR: {}",
+            path.display()
+        );
+    }
+    Ok(path)
+}
+
+/// Resolves Cargo's target directory for a project by querying its metadata.
+///
+/// # Parameters
+///
+/// * `project` - Project directory containing the Cargo manifest.
+///
+/// # Returns
+///
+/// Cargo's absolute target directory.
+///
+/// # Errors
+///
+/// Returns an error if Cargo metadata cannot run or fails, its output is
+/// invalid, or `target_directory` is missing, is not a string, or is relative.
 pub(crate) fn cargo_target_directory(project: &Path) -> Result<PathBuf> {
     let manifest = project.join("Cargo.toml");
     let output = Command::new("cargo")
@@ -161,10 +250,15 @@ pub(crate) fn cargo_target_directory(project: &Path) -> Result<PathBuf> {
         );
     }
     let metadata: Value = from_slice(&output.stdout).context("invalid cargo metadata JSON")?;
-    let target = metadata["target_directory"].as_str().context("cargo metadata omitted target_directory")?;
+    let target = metadata["target_directory"]
+        .as_str()
+        .context("cargo metadata omitted target_directory")?;
     let target = PathBuf::from(target);
     if !target.is_absolute() {
-        bail!("cargo metadata returned a relative target_directory: {}", target.display());
+        bail!(
+            "cargo metadata returned a relative target_directory: {}",
+            target.display()
+        );
     }
     Ok(target)
 }

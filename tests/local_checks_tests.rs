@@ -989,3 +989,63 @@ fn test_explicit_package_runs_once_after_hook_and_infra_receives_project() {
     assert!(calls.find("hook").expect("hook") < calls.find("--suite package").expect("package"));
     assert!(calls.contains(&format!("--project {} lock check", dir.path().display())));
 }
+
+#[test]
+fn test_borrowed_target_is_shared_by_runner_and_matrix_and_never_cleaned() {
+    let dir = fixture("tasks = ['clippy', 'feature-matrix']\n");
+    let target = dir.path().join("borrowed-target");
+    fs::create_dir(&target).expect("existing borrowed target");
+    script(
+        &dir,
+        "cargo",
+        "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$CARGO_TARGET_DIR\" >> calls\ncase \"$*\" in *test*) [ ! -f fail ] || exit 9;; esac\n",
+    );
+    fs::write(
+        dir.path().join(".infra/ci/cargo-matrix.json"),
+        r#"{"version":1,"checks":[{"name":"minimal","commands":["test"]}]}"#,
+    )
+    .expect("matrix");
+    let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH"));
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .args(["--project", dir.path().to_str().expect("project")])
+            .args(args)
+            .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("RS_INFRA_REUSE_CARGO_TARGET_DIR", "1")
+            .env_remove("RS_INFRA_BIN_DIR")
+            .output()
+            .expect("CLI")
+    };
+    let ordinary = run(&["--only", "clippy", "check"]);
+    assert!(
+        ordinary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ordinary.stderr)
+    );
+    let matrix = run(&["matrix", "run", "--check", "minimal"]);
+    assert!(matrix.status.success(), "{}", String::from_utf8_lossy(&matrix.stderr));
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("Cargo calls");
+    assert_eq!(calls.lines().count(), 2);
+    let target_path = target.to_str().expect("target");
+    assert!(calls.lines().all(|line| line.ends_with(target_path)));
+    assert!(target.is_dir(), "borrowed target survives successful commands");
+
+    fs::write(dir.path().join("fail"), "fail").expect("failure fixture");
+    let failed = run(&["matrix", "run", "--check", "minimal"]);
+    assert!(!failed.status.success());
+    assert!(target.is_dir(), "borrowed target survives failed commands");
+}
+
+#[test]
+fn test_borrowed_target_requires_existing_absolute_directory() {
+    let dir = fixture("tasks = ['clippy']\n");
+    let missing = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args(["--project", dir.path().to_str().expect("project"), "check"])
+        .env("RS_INFRA_REUSE_CARGO_TARGET_DIR", "1")
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("CLI");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("requires an existing absolute CARGO_TARGET_DIR"));
+}
