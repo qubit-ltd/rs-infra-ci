@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
@@ -38,6 +39,22 @@ fn fixture(config: &str) -> TempDir {
         &dir,
         "cargo",
         r#"#!/bin/sh
+metadata_command=0
+case "$1" in
+  metadata) metadata_command=1 ;;
+  +*) [ "$2" = metadata ] && metadata_command=1 ;;
+esac
+if [ "$metadata_command" = 1 ]; then
+  case " $* " in
+    *" --no-deps "*)
+      target_directory=${CARGO_TARGET_DIR:-"$PWD/target"}
+      case "$target_directory" in /*) ;; *) target_directory="$PWD/$target_directory" ;; esac
+      printf '{"target_directory":"%s"}\n' "$target_directory"
+      exit 0
+      ;;
+  esac
+  echo '{"packages":[{"name":"dep","version":"1.2.3"}]}'
+fi
 printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/raw-calls"
 case "$1" in +*) shift;; esac
 printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/calls"
@@ -52,7 +69,6 @@ if [ "$1" = fuzz ] && [ "$2" = --version ]; then
 fi
 if [ "$1" = audit ] && [ -f audit-vulnerability ]; then exit 1; fi
 if [ "$1" = update ]; then printf changed > Cargo.lock; fi
-if [ "$1" = metadata ]; then echo '{"packages":[{"name":"dep","version":"1.2.3"}]}'; fi
 if [ -f fail ] && [ "$1" = test ]; then exit 9; fi
 "#,
     );
@@ -74,6 +90,7 @@ fn run(dir: &TempDir, operation: &str) -> Output {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", "original")
         .output()
@@ -89,6 +106,7 @@ fn run_matrix(dir: &TempDir, args: &[&str]) -> Output {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("CARGO_TARGET_DIR")
         .output()
         .expect("matrix CLI")
 }
@@ -371,15 +389,26 @@ fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     assert!(calls.contains("clippy --all-targets --package one --no-default-features --features regex -- -D warnings"));
     assert!(calls.contains("|-D warnings|"));
     assert!(calls.contains("check --workspace --all-features"));
-    let target = dir
+    let target_root = dir
         .path()
         .canonicalize()
         .expect("absolute project path")
-        .join("target/infra-feature-matrix");
-    assert!(target.is_absolute());
+        .join("target/rs-infra-ci");
     assert_eq!(calls.lines().count(), 5);
+    let mut shared_target = None;
     for call in calls.lines() {
-        assert_eq!(call.rsplit('|').next(), target.to_str(), "shared target: {call}");
+        let target = Path::new(call.rsplit('|').next().expect("Cargo target"));
+        assert!(target.is_absolute(), "shared target: {call}");
+        let relative = target.strip_prefix(&target_root).expect("matrix target under project Cargo target");
+        let mut components = relative.components();
+        assert!(components.next().is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")), "isolated matrix target: {call}");
+        assert_eq!(components.next().and_then(|component| component.as_os_str().to_str()), Some("infra-feature-matrix"));
+        assert!(components.next().is_none(), "matrix target has no extra path components: {call}");
+        if let Some(expected) = shared_target {
+            assert_eq!(target, expected, "matrix commands share one target: {call}");
+        } else {
+            shared_target = Some(target);
+        }
     }
 }
 
@@ -432,7 +461,14 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     script(
         &dir,
         "cargo",
-        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$CARGO_TARGET_DIR\" >> calls\n",
+        r#"#!/bin/sh
+if [ "$1" = metadata ]; then
+  case "$CARGO_TARGET_DIR" in /*) target_directory="$CARGO_TARGET_DIR" ;; *) target_directory="$PWD/$CARGO_TARGET_DIR" ;; esac
+  printf '{"target_directory":"%s"}\n' "$target_directory"
+  exit 0
+fi
+printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >> calls
+"#,
     );
     script(
         &dir,
@@ -475,15 +511,25 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("feature-matrix: completed in"));
     run(&["matrix", "run", "--check", "minimal"], Some("caller-wrapper"));
     let calls = fs::read_to_string(project.join("calls")).expect("calls");
-    let matrix_target = project.join("chosen-target/infra-feature-matrix");
-    assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
-        [
-            "sccache|0|nested-target".to_string(),
-            format!("sccache|0|{}", matrix_target.display()),
-            format!("caller-wrapper||{}", matrix_target.display()),
-        ]
-    );
+    let calls = calls.lines().collect::<Vec<_>>();
+    assert_eq!(calls[0], "sccache|0|nested-target");
+    for (call, wrapper, incremental) in [(&calls[1], "sccache", "0"), (&calls[2], "caller-wrapper", "")] {
+        let [actual_wrapper, actual_incremental, target]: [&str; 3] = call
+            .split('|')
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("wrapper, incremental setting, and target directory");
+        assert_eq!(actual_wrapper, wrapper);
+        assert_eq!(actual_incremental, incremental);
+        let target = Path::new(target);
+        assert!(target.is_absolute(), "matrix target must be absolute: {}", target.display());
+        let target_root = project.join("chosen-target/rs-infra-ci");
+        let relative_target = target.strip_prefix(&target_root).expect("matrix target under external target directory");
+        let mut components = relative_target.components();
+        assert!(components.next().is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")), "isolated matrix target: {}", target.display());
+        assert_eq!(components.next().and_then(|component| component.as_os_str().to_str()), Some("infra-feature-matrix"));
+        assert!(components.next().is_none(), "matrix target has no extra path components: {}", target.display());
+    }
 }
 
 fn matrix_with_full_clippy() -> TempDir {
