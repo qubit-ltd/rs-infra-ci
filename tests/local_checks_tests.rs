@@ -33,11 +33,18 @@ fn fixture(config: &str) -> TempDir {
     fs::create_dir_all(dir.path().join(".infra/ci")).expect("configuration directory");
     fs::create_dir_all(dir.path().join(".infra/tools")).expect("tools configuration directory");
     fs::write(dir.path().join(".infra/ci/ci.toml"), config).expect("configuration");
-    fs::write(dir.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
+    fs::write(
+        dir.path().join(".infra/tools/defaults.toml"),
+        SHARED_DEFAULTS,
+    )
+    .expect("shared defaults");
     script(
         &dir,
         "cargo",
         r#"#!/bin/sh
+case "$*" in
+  *"metadata --no-deps"*) target=${CARGO_TARGET_DIR:-$PWD/target}; printf '{"target_directory":"%s"}\n' "$target"; exit 0;;
+esac
 printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/raw-calls"
 case "$1" in +*) shift;; esac
 printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/calls"
@@ -52,7 +59,7 @@ if [ "$1" = fuzz ] && [ "$2" = --version ]; then
 fi
 if [ "$1" = audit ] && [ -f audit-vulnerability ]; then exit 1; fi
 if [ "$1" = update ]; then printf changed > Cargo.lock; fi
-if [ "$1" = metadata ]; then echo '{"packages":[{"name":"dep","version":"1.2.3"}]}'; fi
+if [ "$1" = metadata ]; then target=${CARGO_TARGET_DIR:-$PWD/target}; printf '{"target_directory":"%s","packages":[{"name":"dep","version":"1.2.3"}]}\n' "$target"; fi
 if [ -f fail ] && [ "$1" = test ]; then exit 9; fi
 "#,
     );
@@ -72,8 +79,13 @@ fn run(dir: &TempDir, operation: &str) -> Output {
         .args(["--project", dir.path().to_str().expect("path"), operation])
         .env(
             "PATH",
-            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").expect("PATH")
+            ),
         )
+        .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", "original")
         .output()
@@ -83,12 +95,21 @@ fn run(dir: &TempDir, operation: &str) -> Output {
 /// Runs a matrix subcommand against the fixture with its fake Cargo executable.
 fn run_matrix(dir: &TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
-        .args(["--project", dir.path().to_str().expect("UTF-8 path"), "matrix"])
+        .args([
+            "--project",
+            dir.path().to_str().expect("UTF-8 path"),
+            "matrix",
+        ])
         .args(args)
         .env(
             "PATH",
-            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").expect("PATH")
+            ),
         )
+        .env_remove("CARGO_TARGET_DIR")
         .output()
         .expect("matrix CLI")
 }
@@ -120,7 +141,11 @@ fn test_platform_plan_and_check_forward_project_directory_and_cleanup_environmen
             .env("RS_INFRA_PLATFORM_CLEANUP", "0")
             .output()
             .expect("platform CLI");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         if operation == "plan" {
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert_eq!(stdout.matches("rs-infra-platform").count(), 1, "{stdout}");
@@ -191,8 +216,19 @@ fn test_matrix_plan_writes_validated_github_matrix() {
     let dir = fixture("tasks = ['feature-matrix']\n");
     fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"default","commands":["check"]},{"name":"lint","commands":["clippy","test"]}]}"#).expect("matrix");
     let output_path = dir.path().join("matrix-output.json");
-    let output = run_matrix(&dir, &["plan", "--output", output_path.to_str().expect("UTF-8 path")]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = run_matrix(
+        &dir,
+        &[
+            "plan",
+            "--output",
+            output_path.to_str().expect("UTF-8 path"),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(
         output.stdout.is_empty(),
         "machine-readable plan should not print a banner"
@@ -210,7 +246,11 @@ fn test_matrix_plan_writes_validated_github_matrix() {
     )
     .expect("empty matrix");
     let empty = run_matrix(&dir, &["plan"]);
-    assert!(empty.status.success(), "{}", String::from_utf8_lossy(&empty.stderr));
+    assert!(
+        empty.status.success(),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&empty.stdout).expect("empty JSON"),
         serde_json::json!({"include":[]})
@@ -233,7 +273,11 @@ fn test_matrix_run_selects_one_check_and_restores_lock_on_failure() {
     fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"plain","commands":["check"]},{"name":"dependency","commands":["test"],"dependency":{"name":"dep","resolution":"precise","version":"1.2.3"}}]}"#).expect("matrix");
 
     let plain = run_matrix(&dir, &["run", "--check", "plain"]);
-    assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
+    assert!(
+        plain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plain.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert!(calls.contains("check --workspace"));
     assert!(!calls.contains("update --package dep"));
@@ -241,7 +285,10 @@ fn test_matrix_run_selects_one_check_and_restores_lock_on_failure() {
     let unknown = run_matrix(&dir, &["run", "--check", "missing"]);
     assert!(!unknown.status.success());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown matrix check"));
-    assert_eq!(fs::read_to_string(dir.path().join("calls")).expect("calls"), calls);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("calls")).expect("calls"),
+        calls
+    );
 
     fs::write(dir.path().join("fail"), "").expect("failure marker");
     let failed = run_matrix(&dir, &["run", "--check", "dependency"]);
@@ -263,7 +310,8 @@ fn test_matrix_plan_rejects_more_than_github_job_limit() {
         .collect();
     fs::write(
         dir.path().join(".infra/ci/cargo-matrix.json"),
-        serde_json::to_vec(&serde_json::json!({"version": 1, "checks": checks})).expect("matrix JSON"),
+        serde_json::to_vec(&serde_json::json!({"version": 1, "checks": checks}))
+            .expect("matrix JSON"),
     )
     .expect("matrix");
 
@@ -296,7 +344,10 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\nprintf '%s|%s|%s\\n' \"${CARGO_INCREMENTAL:-}\" \"${RUSTFLAGS:-}\" \"${CARGO_ENCODED_RUSTFLAGS:-}\" >> coverage-env\ncase \"$*\" in *--ignore-thresholds) exit 0;; *) exit 7;; esac\n",
     );
     let strict = run(&dir, "check");
-    assert!(!strict.status.success(), "the default must enforce coverage thresholds");
+    assert!(
+        !strict.status.success(),
+        "the default must enforce coverage thresholds"
+    );
 
     let ignored = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
         .args([
@@ -307,11 +358,19 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
         ])
         .env(
             "PATH",
-            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").expect("PATH")
+            ),
         )
         .output()
         .expect("run CI with ignored coverage thresholds");
-    assert!(ignored.status.success(), "{}", String::from_utf8_lossy(&ignored.stderr));
+    assert!(
+        ignored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ignored.stderr)
+    );
     let encoded = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
         .args([
             "--project",
@@ -321,16 +380,25 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
         ])
         .env(
             "PATH",
-            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").expect("PATH")
+            ),
         )
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg inherited")
         .env_remove("RUSTFLAGS")
         .output()
         .expect("run CI with encoded Rust flags");
-    assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+    assert!(
+        encoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encoded.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("coverage calls");
     assert!(calls.contains("collect --ignore-thresholds"));
-    let coverage_env = fs::read_to_string(dir.path().join("coverage-env")).expect("coverage environment");
+    let coverage_env =
+        fs::read_to_string(dir.path().join("coverage-env")).expect("coverage environment");
     assert!(
         coverage_env
             .lines()
@@ -349,13 +417,23 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
 
 #[test]
 fn test_clippy_and_coverage_cfg_are_strict_and_scoped() {
-    let dir = fixture("tasks = ['clippy', 'coverage-cfg-clippy', 'audit']\n[local]\ncoverage_cfg_clippy = true\n");
+    let dir = fixture(
+        "tasks = ['clippy', 'coverage-cfg-clippy', 'audit']\n[local]\ncoverage_cfg_clippy = true\n",
+    );
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("✅ rs-infra-ci: check succeeded"));
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
-    assert!(calls.contains("clippy --workspace --all-targets --all-features -- -D warnings|original|"));
-    assert!(calls.contains("clippy --workspace --all-targets --all-features -- -D warnings|--cfg coverage|"));
+    assert!(
+        calls.contains("clippy --workspace --all-targets --all-features -- -D warnings|original|")
+    );
+    assert!(calls.contains(
+        "clippy --workspace --all-targets --all-features -- -D warnings|--cfg coverage|"
+    ));
     assert!(calls.contains("audit|original|"));
 }
 
@@ -364,22 +442,36 @@ fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     let dir = fixture("tasks = ['feature-matrix']\n");
     fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"minimal","commands":["test","doc","doc-test","clippy"],"defaultFeatures":false,"features":["regex"],"packages":["one"]},{"name":"all","commands":["check"],"allFeatures":true}]}"#).expect("matrix");
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert!(calls.contains("test --package one --no-default-features --features regex"));
     assert!(calls.contains("test --doc --package one"));
-    assert!(calls.contains("clippy --all-targets --package one --no-default-features --features regex -- -D warnings"));
+    assert!(calls.contains(
+        "clippy --all-targets --package one --no-default-features --features regex -- -D warnings"
+    ));
     assert!(calls.contains("|-D warnings|"));
     assert!(calls.contains("check --workspace --all-features"));
-    let target = dir
-        .path()
-        .canonicalize()
-        .expect("absolute project path")
-        .join("target/infra-feature-matrix");
+    let target = calls
+        .lines()
+        .next()
+        .expect("matrix command")
+        .rsplit('|')
+        .next()
+        .expect("matrix target");
+    let target = std::path::Path::new(target);
     assert!(target.is_absolute());
+    assert!(target.starts_with(dir.path().join("target/rs-infra-ci")));
     assert_eq!(calls.lines().count(), 5);
     for call in calls.lines() {
-        assert_eq!(call.rsplit('|').next(), target.to_str(), "shared target: {call}");
+        assert_eq!(
+            call.rsplit('|').next(),
+            target.to_str(),
+            "shared target: {call}"
+        );
     }
 }
 
@@ -389,18 +481,34 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
     let dir = fixture("tasks = ['coverage']\n");
     let cargo_home = dir.path().join("cargo-home");
     fs::create_dir(&cargo_home).expect("Cargo home");
-    fs::write(cargo_home.join("config.toml"), "[build]\nrustc-wrapper = 'sccache'\n").expect("Cargo wrapper config");
-    script(&dir, "cargo", "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n");
+    fs::write(
+        cargo_home.join("config.toml"),
+        "[build]\nrustc-wrapper = 'sccache'\n",
+    )
+    .expect("Cargo wrapper config");
+    script(
+        &dir,
+        "cargo",
+        "#!/bin/sh\ntarget=${CARGO_TARGET_DIR:-$PWD/target}\ncase \"$target\" in /*) ;; *) target=\"$PWD/$target\";; esac\nprintf '{\"target_directory\":\"%s\"}\\n' \"$target\"\n",
+    );
     script(
         &dir,
         "rs-infra-coverage",
         "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$SCCACHE_ALLOW_INCREMENTAL\"\n",
     );
-    let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH"));
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").expect("PATH")
+    );
     for (wrapper, explicit, expected) in [
         (None, None, "|1|1"),
         (Some("caller-sccache"), None, "caller-sccache|1|1"),
-        (Some("caller-sccache"), Some("cache"), "caller-sccache|1|cache"),
+        (
+            Some("caller-sccache"),
+            Some("cache"),
+            "caller-sccache|1|cache",
+        ),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
         command
@@ -419,20 +527,29 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
             command.env("SCCACHE_ALLOW_INCREMENTAL", explicit);
         }
         let output = command.output().expect("CLI");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.lines().any(|line| line == expected), "unexpected coverage environment: {stdout}");
+        assert!(
+            stdout.lines().any(|line| line == expected),
+            "unexpected coverage environment: {stdout}"
+        );
     }
 }
 
 #[test]
 fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     let dir = fixture("tasks = ['project-hook', 'feature-matrix', 'coverage']\n");
+    let cargo_home = dir.path().join("cargo-home");
+    fs::create_dir(&cargo_home).expect("isolated Cargo home");
     script(&dir, "sccache", "#!/bin/sh\necho 'sccache fixture'\n");
     script(
         &dir,
         "cargo",
-        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$CARGO_TARGET_DIR\" >> calls\n",
+        "#!/bin/sh\ncase \"$*\" in *\"metadata --no-deps\"*) printf '{\"target_directory\":\"%s/chosen-target\"}\\n' \"$PWD\"; exit 0;; esac\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$CARGO_TARGET_DIR\" >> calls\n",
     );
     script(
         &dir,
@@ -450,13 +567,18 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     )
     .expect("matrix");
     let project = dir.path().canonicalize().expect("project");
-    let path = format!("{}:{}", project.display(), std::env::var("PATH").expect("PATH"));
+    let path = format!(
+        "{}:{}",
+        project.display(),
+        std::env::var("PATH").expect("PATH")
+    );
     let run = |args: &[&str], wrapper: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
         command
             .args(["--project", project.to_str().expect("project")])
             .args(args)
             .env("PATH", &path)
+            .env("CARGO_HOME", &cargo_home)
             .env("CARGO_TARGET_DIR", "chosen-target")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
@@ -468,21 +590,109 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
             command.env("RUSTC_WRAPPER", wrapper);
         }
         let output = command.output().expect("CLI");
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         output
     };
     let output = run(&["check"], None);
     assert!(String::from_utf8_lossy(&output.stderr).contains("feature-matrix: completed in"));
-    run(&["matrix", "run", "--check", "minimal"], Some("caller-wrapper"));
+    run(
+        &["matrix", "run", "--check", "minimal"],
+        Some("caller-wrapper"),
+    );
     let calls = fs::read_to_string(project.join("calls")).expect("calls");
-    let matrix_target = project.join("chosen-target/infra-feature-matrix");
-    assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
-        [
-            "sccache|0|nested-target".to_string(),
-            format!("sccache|0|{}", matrix_target.display()),
-            format!("caller-wrapper||{}", matrix_target.display()),
-        ]
+    let calls = calls.lines().collect::<Vec<_>>();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], "sccache|0|nested-target");
+    let matrix_parent = project.join("chosen-target/rs-infra-ci");
+    let first_matrix_target =
+        std::path::Path::new(calls[1].rsplit('|').next().expect("first matrix target"));
+    let second_matrix_target =
+        std::path::Path::new(calls[2].rsplit('|').next().expect("second matrix target"));
+    assert!(calls[1].starts_with("sccache|0|"));
+    assert!(calls[2].starts_with("caller-wrapper||"));
+    assert!(first_matrix_target.starts_with(&matrix_parent));
+    assert!(second_matrix_target.starts_with(&matrix_parent));
+    assert_ne!(
+        first_matrix_target, second_matrix_target,
+        "ordinary runs remain isolated"
+    );
+}
+
+#[test]
+fn test_borrowed_target_is_shared_by_runner_and_matrix_and_never_cleaned() {
+    let dir = fixture("tasks = ['clippy', 'feature-matrix']\n");
+    let target = dir.path().join("borrowed-target");
+    fs::create_dir(&target).expect("existing borrowed target");
+    script(
+        &dir,
+        "cargo",
+        "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$CARGO_TARGET_DIR\" >> calls\ncase \"$*\" in *test*) [ ! -f fail ] || exit 9;; esac\n",
+    );
+    fs::write(
+        dir.path().join(".infra/ci/cargo-matrix.json"),
+        r#"{"version":1,"checks":[{"name":"minimal","commands":["test"]}]}"#,
+    )
+    .expect("matrix");
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").expect("PATH")
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .args(["--project", dir.path().to_str().expect("project")])
+            .args(args)
+            .env("PATH", &path)
+            .env("CARGO_TARGET_DIR", &target)
+            .env("RS_INFRA_REUSE_CARGO_TARGET_DIR", "1")
+            .env_remove("RS_INFRA_BIN_DIR")
+            .output()
+            .expect("CLI")
+    };
+    let ordinary = run(&["--only", "clippy", "check"]);
+    assert!(
+        ordinary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ordinary.stderr)
+    );
+    let matrix = run(&["matrix", "run", "--check", "minimal"]);
+    assert!(
+        matrix.status.success(),
+        "{}",
+        String::from_utf8_lossy(&matrix.stderr)
+    );
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("Cargo calls");
+    assert_eq!(calls.lines().count(), 2);
+    let target_path = target.to_str().expect("target");
+    assert!(calls.lines().all(|line| line.ends_with(target_path)));
+    assert!(
+        target.is_dir(),
+        "borrowed target survives successful commands"
+    );
+
+    fs::write(dir.path().join("fail"), "fail").expect("failure fixture");
+    let failed = run(&["matrix", "run", "--check", "minimal"]);
+    assert!(!failed.status.success());
+    assert!(target.is_dir(), "borrowed target survives failed commands");
+}
+
+#[test]
+fn test_borrowed_target_requires_existing_absolute_directory() {
+    let dir = fixture("tasks = ['clippy']\n");
+    let missing = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args(["--project", dir.path().to_str().expect("project"), "check"])
+        .env("RS_INFRA_REUSE_CARGO_TARGET_DIR", "1")
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("CLI");
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("requires an existing absolute CARGO_TARGET_DIR")
     );
 }
 
@@ -496,11 +706,21 @@ fn matrix_with_full_clippy() -> TempDir {
 fn test_matrix_check_skips_clippy_covered_by_full_task() {
     let dir = matrix_with_full_clippy();
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert!(calls.contains("clippy --workspace --all-targets --all-features -- -D warnings"));
     assert!(!calls.contains("--no-default-features --features regex -- -D warnings"));
-    assert_eq!(calls.lines().filter(|call| call.starts_with("clippy ")).count(), 1);
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| call.starts_with("clippy "))
+            .count(),
+        1
+    );
     assert!(calls.contains("check --workspace --no-default-features --features regex"));
     assert!(calls.contains("test --workspace --all-features"));
 }
@@ -509,7 +729,11 @@ fn test_matrix_check_skips_clippy_covered_by_full_task() {
 fn test_matrix_plan_skips_clippy_covered_by_full_task() {
     let dir = matrix_with_full_clippy();
     let output = run_matrix(&dir, &["plan"]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let matrix: serde_json::Value = serde_json::from_slice(&output.stdout).expect("matrix JSON");
     assert_eq!(
         matrix,
@@ -522,7 +746,11 @@ fn test_matrix_plan_skips_clippy_covered_by_full_task() {
 fn test_matrix_run_skips_clippy_covered_by_full_task() {
     let dir = matrix_with_full_clippy();
     let output = run_matrix(&dir, &["run", "--check", "minimal"]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert!(calls.contains("check --workspace --no-default-features --features regex"));
     assert!(!calls.contains("clippy "));
@@ -552,7 +780,11 @@ fn test_empty_matrix_skips_compatibility_checks() {
     )
     .expect("empty matrix");
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!dir.path().join("calls").exists());
 }
 
@@ -636,7 +868,11 @@ fn test_advanced_suites_prepare_tools_and_forward_suite_configuration() {
         "#!/bin/sh\nprintf '%s|%s|%s|%s|%s|%s\\n' \"$*\" \"$RS_INFRA_NIGHTLY_TOOLCHAIN\" \"$RS_INFRA_FUZZ_MODE\" \"$RS_INFRA_FUZZ_SECONDS_PER_TARGET\" \"$RS_INFRA_FUZZ_MAX_LEN\" \"$RUSTFLAGS\" >> \"$PWD/verify-calls\"\n",
     );
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("Cargo calls");
     assert!(calls.contains("fuzz --version"));
     let raw_calls = fs::read_to_string(dir.path().join("raw-calls")).expect("raw Cargo calls");
@@ -654,8 +890,9 @@ fn test_advanced_suites_prepare_tools_and_forward_suite_configuration() {
 
 #[test]
 fn test_strict_docs_readme_and_release_build_keep_legacy_local_checks() {
-    let dir =
-        fixture("tasks = ['verify', 'strict-doc', 'readme', 'release-build']\n[local]\nbuild_toolchain = '1.94.0'\n");
+    let dir = fixture(
+        "tasks = ['verify', 'strict-doc', 'readme', 'release-build']\n[local]\nbuild_toolchain = '1.94.0'\n",
+    );
     script(
         &dir,
         "rs-infra-verify",
@@ -664,7 +901,11 @@ fn test_strict_docs_readme_and_release_build_keep_legacy_local_checks() {
 
     let output = run(&dir, "check");
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("raw-calls")).expect("Cargo calls");
     assert_eq!(
         calls
@@ -691,7 +932,11 @@ fn test_fuzz_installs_configured_version_when_existing_version_differs() {
     fs::write(dir.path().join("fuzz-wrong-version"), "").expect("old version marker");
     script(&dir, "rs-infra-verify", "#!/bin/sh\nexit 0\n");
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("calls")).expect("Cargo calls");
     assert!(calls.contains("install cargo-fuzz --locked --version 0.13.2"));
 }
@@ -705,7 +950,11 @@ fn test_disabled_fuzz_does_not_install_cargo_fuzz() {
         "#!/bin/sh\nprintf '%s|%s\\n' \"$*\" \"$RS_INFRA_FUZZ_MODE\" >> \"$PWD/verify-calls\"\n",
     );
     let output = run(&dir, "check");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!dir.path().join("calls").exists());
     let verify_calls = fs::read_to_string(dir.path().join("verify-calls")).expect("suite calls");
     assert!(verify_calls.contains("run --suite fuzz|disabled"));
@@ -746,11 +995,16 @@ fn test_malformed_project_tool_pin_is_ignored_by_dynamic_resolution() {
         r#"{"version":1,"checks":[]}"#,
     )
     .expect("empty matrix");
-    fs::write(dir.path().join(".infra/ci/tool.toml"), "revision = [\n").expect("tool configuration");
+    fs::write(dir.path().join(".infra/ci/tool.toml"), "revision = [\n")
+        .expect("tool configuration");
 
     let output = run(&dir, "check");
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(!dir.path().join("calls").exists());
 }
 
@@ -789,9 +1043,11 @@ fn test_missing_shared_defaults_fails_before_any_command() {
 #[test]
 fn test_legacy_shared_defaults_is_ignored_after_migration() {
     let dir = fixture("tasks = ['clippy']\n");
-    fs::remove_file(dir.path().join(".infra/tools/defaults.toml")).expect("remove new shared defaults");
+    fs::remove_file(dir.path().join(".infra/tools/defaults.toml"))
+        .expect("remove new shared defaults");
     fs::create_dir_all(dir.path().join(".infra/ci")).expect("legacy configuration directory");
-    fs::write(dir.path().join(".infra/ci/defaults.toml"), SHARED_DEFAULTS).expect("legacy shared defaults");
+    fs::write(dir.path().join(".infra/ci/defaults.toml"), SHARED_DEFAULTS)
+        .expect("legacy shared defaults");
 
     let output = run(&dir, "check");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -806,9 +1062,13 @@ fn test_legacy_shared_defaults_is_ignored_after_migration() {
 fn test_invalid_new_shared_defaults_does_not_fall_back_to_legacy_path() {
     let dir = fixture("tasks = ['clippy']\n");
     fs::create_dir_all(dir.path().join(".infra/ci")).expect("legacy configuration directory");
-    fs::write(dir.path().join(".infra/ci/defaults.toml"), SHARED_DEFAULTS).expect("legacy shared defaults");
-    fs::write(dir.path().join(".infra/tools/defaults.toml"), "build_toolchain = [\n")
-        .expect("invalid new shared defaults");
+    fs::write(dir.path().join(".infra/ci/defaults.toml"), SHARED_DEFAULTS)
+        .expect("legacy shared defaults");
+    fs::write(
+        dir.path().join(".infra/tools/defaults.toml"),
+        "build_toolchain = [\n",
+    )
+    .expect("invalid new shared defaults");
 
     let output = run(&dir, "check");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -825,7 +1085,9 @@ fn test_project_cannot_override_shared_toolchain() {
     let output = run(&dir, "check");
 
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("managed by .infra/tools/defaults.toml"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("managed by .infra/tools/defaults.toml")
+    );
     assert!(!dir.path().join("calls").exists());
 }
 
@@ -850,16 +1112,28 @@ fn test_relative_project_and_selected_toolchain_are_used() {
         .current_dir(dir.path().parent().expect("parent"))
         .args([
             "--project",
-            dir.path().file_name().expect("name").to_str().expect("name"),
+            dir.path()
+                .file_name()
+                .expect("name")
+                .to_str()
+                .expect("name"),
             "check",
         ])
         .env(
             "PATH",
-            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            format!(
+                "{}:{}",
+                dir.path().display(),
+                std::env::var("PATH").expect("PATH")
+            ),
         )
         .output()
         .expect("CLI");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let calls = fs::read_to_string(dir.path().join("raw-calls")).expect("raw calls");
     assert!(calls.contains("+nightly-2026-06-05 clippy"));
     assert!(calls.contains("+1.94.0 audit"));
@@ -888,12 +1162,18 @@ fn test_plan_and_check_include_the_same_matrix_commands_without_plan_side_effect
         r#"{"version":1,"checks":[{"name":"all","commands":["clippy"],"allFeatures":true}]}"#,
     )
     .expect("matrix");
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\necho hook >> calls\n");
+    script(
+        &dir,
+        "project-ci-check.sh",
+        "#!/bin/sh\necho hook >> calls\n",
+    );
     let plan = run(&dir, "plan");
     assert!(plan.status.success());
     assert!(!dir.path().join("calls").exists());
     let plan = String::from_utf8_lossy(&plan.stdout);
-    assert!(plan.contains("cargo +nightly-2026-06-05 clippy --all-targets --workspace --all-features -- -D warnings"));
+    assert!(plan.contains(
+        "cargo +nightly-2026-06-05 clippy --all-targets --workspace --all-features -- -D warnings"
+    ));
     assert!(run(&dir, "check").status.success());
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     let lines: Vec<_> = calls.lines().collect();
@@ -935,8 +1215,16 @@ fn test_dependency_named_metadata_still_runs_update() {
 #[test]
 fn test_explicit_package_runs_once_after_hook_and_infra_receives_project() {
     let dir = fixture("tasks = ['verify', 'project-hook', 'package']\n");
-    script(&dir, "rs-infra-verify", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n");
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\necho hook >> calls\n");
+    script(
+        &dir,
+        "rs-infra-verify",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n",
+    );
+    script(
+        &dir,
+        "project-ci-check.sh",
+        "#!/bin/sh\necho hook >> calls\n",
+    );
     assert!(run(&dir, "check").status.success());
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert_eq!(calls.matches("--suite package").count(), 1);

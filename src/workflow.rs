@@ -112,9 +112,13 @@ pub fn jobs(tasks: &[Task], tools: &ToolConfig) -> Result<Vec<JobSpec>> {
                 for command in &mut job.commands {
                     command.env.insert("CARGO_INCREMENTAL".into(), "1".into());
                     if std::env::var_os("SCCACHE_ALLOW_INCREMENTAL").is_none() {
-                        command.env.insert("SCCACHE_ALLOW_INCREMENTAL".into(), "1".into());
+                        command
+                            .env
+                            .insert("SCCACHE_ALLOW_INCREMENTAL".into(), "1".into());
                     }
-                    command.env.insert(rust_flags.0.into(), rust_flags.1.clone());
+                    command
+                        .env
+                        .insert(rust_flags.0.into(), rust_flags.1.clone());
                 }
             }
             Ok(job)
@@ -137,29 +141,35 @@ pub fn jobs(tasks: &[Task], tools: &ToolConfig) -> Result<Vec<JobSpec>> {
 ///
 /// Propagates tool-file parsing, validation, and duplicate-task errors.
 pub fn workflow(project: &Path, tasks: &[Task]) -> Result<Vec<JobSpec>> {
-    let project = project.canonicalize().context("invalid project directory")?;
+    let project = project
+        .canonicalize()
+        .context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     let mut jobs = jobs(tasks, &load_tools(&project)?)?;
     for job in &mut jobs {
-        // An explicit package task determines its position; verify alone retains
-        // packaging.
-        if job.task == Task::Verify && tasks.contains(&Task::Package) {
+        // An explicit package task determines its position. Projects may also
+        // keep package verification out of the ordinary Verify task.
+        if job.task == Task::Verify && (tasks.contains(&Task::Package) || !config.verify_package) {
             job.commands
                 .retain(|command| command.args != ["run", "--suite", "package"]);
         }
         if job.task == Task::Verify && tasks.contains(&Task::StrictDoc) {
-            job.commands.retain(|command| command.args != ["run", "--suite", "doc"]);
+            job.commands
+                .retain(|command| command.args != ["run", "--suite", "doc"]);
         }
         if let Some(commands) = local::commands(&project, job.task, &config)? {
             job.commands = commands;
         }
         for command in &mut job.commands {
             if command.executable.starts_with("rs-infra-") {
-                command
-                    .args
-                    .splice(0..0, ["--project".into(), project.to_string_lossy().into_owned()]);
+                command.args.splice(
+                    0..0,
+                    ["--project".into(), project.to_string_lossy().into_owned()],
+                );
                 if let Some(toolchain) = &config.build_toolchain {
-                    command.env.insert("RUSTUP_TOOLCHAIN".into(), toolchain.clone());
+                    command
+                        .env
+                        .insert("RUSTUP_TOOLCHAIN".into(), toolchain.clone());
                 }
             }
         }
@@ -218,7 +228,8 @@ pub fn load_config(project: &Path) -> Result<Config> {
     if !path.is_file() {
         return Ok(Config::default());
     }
-    let text = std::fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
     ::toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))
 }
 
@@ -281,8 +292,14 @@ pub fn run(project: &Path, tasks: Vec<Task>) -> Result<()> {
 ///
 /// Returns an error when planning or a task fails, including a coverage
 /// threshold failure when `enforce_thresholds` is true.
-pub fn run_with_coverage_policy(project: &Path, tasks: Vec<Task>, enforce_thresholds: bool) -> Result<()> {
-    let project = project.canonicalize().context("invalid project directory")?;
+pub fn run_with_coverage_policy(
+    project: &Path,
+    tasks: Vec<Task>,
+    enforce_thresholds: bool,
+) -> Result<()> {
+    let project = project
+        .canonicalize()
+        .context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     let bin_dir = std::env::var_os("RS_INFRA_BIN_DIR").map(PathBuf::from);
     let jobs = workflow(&project, &tasks)?;
@@ -329,6 +346,8 @@ pub fn run_with_coverage_policy(project: &Path, tasks: Vec<Task>, enforce_thresh
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}"))),
+        (Err(error), Err(cleanup_error)) => Err(error.context(format!(
+            "Cargo target cleanup also failed: {cleanup_error:#}"
+        ))),
     }
 }

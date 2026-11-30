@@ -20,7 +20,9 @@ use serde_json::json;
 
 use crate::CommandSpec;
 use crate::Task;
-use crate::execution::{Execution, cargo_target_directory};
+use crate::execution::{
+    Execution, borrowed_cargo_target_dir, cargo_target_directory, reuse_cargo_target_dir,
+};
 use crate::local;
 use crate::local_config::LocalConfig;
 
@@ -36,8 +38,8 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    let document: Value =
-        from_slice(&std::fs::read(&path)?).with_context(|| format!("invalid matrix {}", path.display()))?;
+    let document: Value = from_slice(&std::fs::read(&path)?)
+        .with_context(|| format!("invalid matrix {}", path.display()))?;
     if document["version"] != 1 {
         bail!("matrix version must be 1");
     }
@@ -49,7 +51,9 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
     }
     let mut names = BTreeSet::new();
     for check in checks {
-        let name = check["name"].as_str().context("matrix check name must be a string")?;
+        let name = check["name"]
+            .as_str()
+            .context("matrix check name must be a string")?;
         if !identifier(name, true) || !names.insert(name) {
             bail!("invalid or duplicate matrix check name: {name}");
         }
@@ -111,10 +115,13 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
 /// * `value` - Identifier to validate.
 /// * `dots` - Whether to allow dots and plus signs.
 fn identifier(value: &str, dots: bool) -> bool {
-    value.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte) || (dots && b".+".contains(&byte)))
+    value
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || b"_-".contains(&byte) || (dots && b".+".contains(&byte))
+        })
 }
 
 /// Extracts a string array, rejecting null and non-string elements.
@@ -150,7 +157,11 @@ fn strings(value: &Value, key: &str) -> Result<Vec<String>> {
 fn boolean(value: &Value, key: &str, default: bool) -> Result<bool> {
     value
         .get(key)
-        .map(|value| value.as_bool().with_context(|| format!("{key} must be boolean")))
+        .map(|value| {
+            value
+                .as_bool()
+                .with_context(|| format!("{key} must be boolean"))
+        })
         .unwrap_or(Ok(default))
 }
 
@@ -173,19 +184,30 @@ fn full_clippy_enabled(project: &Path) -> Result<bool> {
 /// * `project` - Project directory for Cargo.
 /// * `config` - Local CI configuration.
 /// * `check` - Validated JSON matrix entry.
-fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) -> Result<Vec<CommandSpec>> {
+fn commands(
+    project: &Path,
+    config: &LocalConfig,
+    check: &Value,
+    target: &Path,
+) -> Result<Vec<CommandSpec>> {
     let skip_clippy = full_clippy_enabled(project)?;
     let mut result = Vec::new();
     if let Some(dependency) = check.get("dependency") {
         let mut args = vec![
             "update".into(),
             "--package".into(),
-            dependency["name"].as_str().context("dependency name")?.into(),
+            dependency["name"]
+                .as_str()
+                .context("dependency name")?
+                .into(),
         ];
         if dependency["resolution"] == "precise" {
             args.extend([
                 "--precise".into(),
-                dependency["version"].as_str().context("dependency version")?.into(),
+                dependency["version"]
+                    .as_str()
+                    .context("dependency version")?
+                    .into(),
             ]);
         }
         result.push(local::cargo(config, args));
@@ -242,9 +264,10 @@ fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) 
         result.push(spec);
     }
     for command in &mut result {
-        command
-            .env
-            .insert("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned());
+        command.env.insert(
+            "CARGO_TARGET_DIR".into(),
+            target.to_string_lossy().into_owned(),
+        );
     }
     Ok(result)
 }
@@ -256,7 +279,11 @@ fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) 
 /// * `project` - Project directory for the matrix.
 /// * `config` - Local CI configuration.
 pub(crate) fn plan(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSpec>> {
-    let target = cargo_target_directory(project)?.join("infra-feature-matrix");
+    let target = if reuse_cargo_target_dir() {
+        borrowed_cargo_target_dir()?
+    } else {
+        cargo_target_directory(project)?.join("infra-feature-matrix")
+    };
     checks(project, config)?
         .iter()
         .map(|check| commands(project, config, check, &target))
@@ -317,7 +344,12 @@ pub(crate) fn run(project: &Path, config: &LocalConfig, execution: &Execution) -
 /// * `config` - Local CI configuration.
 /// * `name` - Optional name of a single check.
 /// * `execution` - Compiler cache settings for this CI invocation.
-fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execution: &Execution) -> Result<()> {
+fn run_selected(
+    project: &Path,
+    config: &LocalConfig,
+    name: Option<&str>,
+    execution: &Execution,
+) -> Result<()> {
     let mut checks = checks(project, config)?;
     if let Some(name) = name {
         let check = checks
@@ -326,10 +358,14 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
             .with_context(|| format!("unknown matrix check: {name}"))?;
         checks = vec![check];
     }
-    let target = execution.target_directory().join("infra-feature-matrix");
+    let target = if reuse_cargo_target_dir() {
+        execution.target_directory().to_path_buf()
+    } else {
+        execution.target_directory().join("infra-feature-matrix")
+    };
     std::fs::create_dir_all(&target)
         .with_context(|| format!("failed to create matrix target {}", target.display()))?;
-    let result = (|| -> Result<()> {
+    (|| -> Result<()> {
         let lock = project.join("Cargo.lock");
         let baseline = match std::fs::read(&lock) {
             Ok(bytes) => Some(bytes),
@@ -351,7 +387,10 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
                             .output()
                             .context("matrix dependency metadata")?;
                         if !output.status.success() {
-                            bail!("matrix metadata failed: {}", String::from_utf8_lossy(&output.stderr));
+                            bail!(
+                                "matrix metadata failed: {}",
+                                String::from_utf8_lossy(&output.stderr)
+                            );
                         }
                         let metadata: Value = from_slice(&output.stdout)?;
                         let dependency = dependency.context("dependency configuration")?;
@@ -364,7 +403,11 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
                             .collect();
                         if versions.len() != 1
                             || (dependency["resolution"] == "precise"
-                                && !versions.contains(dependency["version"].as_str().context("dependency version")?))
+                                && !versions.contains(
+                                    dependency["version"]
+                                        .as_str()
+                                        .context("dependency version")?,
+                                ))
                         {
                             bail!("matrix dependency resolved an unexpected version: {versions:?}");
                         }
@@ -382,13 +425,17 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
                         result => result,
                     },
                 };
-                restored.with_context(|| format!("failed to restore {}; matrix result: {result:?}", lock.display()))?;
+                restored.with_context(|| {
+                    format!(
+                        "failed to restore {}; matrix result: {result:?}",
+                        lock.display()
+                    )
+                })?;
             }
             result?;
         }
         Ok(())
-    })();
-    result
+    })()
 }
 
 /// Plans the project's validated feature checks as a GitHub Actions matrix.
@@ -400,7 +447,9 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
 ///
 /// * `project` - Project directory containing the matrix configuration.
 pub fn plan_github_matrix(project: &Path) -> Result<Value> {
-    let project = project.canonicalize().context("invalid project directory")?;
+    let project = project
+        .canonicalize()
+        .context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     github_plan(&project, &config)
 }
@@ -416,7 +465,9 @@ pub fn plan_github_matrix(project: &Path) -> Result<Value> {
 /// * `project` - Project directory where Cargo runs.
 /// * `name` - Name of the check to run.
 pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
-    let project = project.canonicalize().context("invalid project directory")?;
+    let project = project
+        .canonicalize()
+        .context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     let mut execution = Execution::new(&project)?;
     let start = std::time::Instant::now();
@@ -428,6 +479,8 @@ pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}"))),
+        (Err(error), Err(cleanup_error)) => Err(error.context(format!(
+            "Cargo target cleanup also failed: {cleanup_error:#}"
+        ))),
     }
 }
