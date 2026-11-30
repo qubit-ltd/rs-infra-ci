@@ -39,6 +39,63 @@ fn test_verify_job_contains_lock_and_all_verification_suites() {
 }
 
 #[test]
+fn test_verify_package_suite_default_opt_out_and_explicit_package() {
+    let project = tempdir().expect("temporary project");
+    fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+    fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
+
+    fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = ['verify']\n").expect("default package configuration");
+    let default_tasks = [Task::Verify];
+    let default_workflow = workflow(project.path(), &default_tasks).expect("default workflow");
+    let verify = &default_workflow[0].commands;
+    assert!(
+        verify
+            .iter()
+            .any(|command| command.args == ["run", "--suite", "package"])
+    );
+
+    fs::write(
+        project.path().join(".infra/ci/ci.toml"),
+        "tasks = ['verify', 'package']\n[local]\nverify_package_suite = false\n",
+    )
+    .expect("opt-out package configuration");
+    let opt_out_tasks = [Task::Verify];
+    let opt_out_workflow = workflow(project.path(), &opt_out_tasks).expect("opt-out workflow");
+    let verify = &opt_out_workflow[0].commands;
+    assert!(
+        !verify
+            .iter()
+            .any(|command| command.args == ["run", "--suite", "package"])
+    );
+
+    let publish_tasks = [Task::Verify, Task::Package];
+    let publish_workflow = workflow(project.path(), &publish_tasks).expect("package workflow");
+    let verify = publish_workflow
+        .iter()
+        .find(|job| job.task == Task::Verify)
+        .expect("verify job");
+    let package = publish_workflow
+        .iter()
+        .find(|job| job.task == Task::Package)
+        .expect("package job");
+    assert!(
+        !verify
+            .commands
+            .iter()
+            .any(|command| command.args == ["run", "--suite", "package"])
+    );
+    assert_eq!(
+        package
+            .commands
+            .iter()
+            .filter(|command| command.args == ["run", "--suite", "package"])
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn test_workflow_tasks_do_not_require_project_tool_pins() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/dependency")).expect("dependency directory");
