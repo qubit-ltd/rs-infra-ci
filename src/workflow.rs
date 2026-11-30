@@ -141,9 +141,9 @@ pub fn workflow(project: &Path, tasks: &[Task]) -> Result<Vec<JobSpec>> {
     let config = LocalConfig::load(&project)?;
     let mut jobs = jobs(tasks, &load_tools(&project)?)?;
     for job in &mut jobs {
-        // An explicit package task determines its position; verify alone retains
-        // packaging.
-        if job.task == Task::Verify && tasks.contains(&Task::Package) {
+        // An explicit package task determines its position; otherwise the
+        // project can opt out of packaging during Verify.
+        if job.task == Task::Verify && (!config.verify_package || tasks.contains(&Task::Package)) {
             job.commands
                 .retain(|command| command.args != ["run", "--suite", "package"]);
         }
