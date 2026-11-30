@@ -69,7 +69,9 @@ impl Config {
             return Ok(configured);
         }
         for task in only {
-            if !configured.contains(task) {
+            // Package verification is an explicitly selectable release check,
+            // even when a project omits it from its ordinary task list.
+            if !configured.contains(task) && *task != Task::Package {
                 bail!("task '{task}' is not enabled in .infra/ci/ci.toml");
             }
         }

@@ -39,6 +39,8 @@ pub(crate) struct LocalConfig {
     pub fuzz_version: String,
     /// Whether to run the coverage-configured Clippy pass.
     pub coverage_cfg_clippy: bool,
+    /// Whether Verify also runs the package verification suite.
+    pub verify_package: bool,
     /// Whether network failures may fall back to cached RustSec data.
     pub audit_cached_fallback: bool,
     /// Project-relative matrix configuration path.
@@ -59,6 +61,7 @@ impl Default for LocalConfig {
             fuzz_max_len: 4096,
             fuzz_version: String::new(),
             coverage_cfg_clippy: false,
+            verify_package: true,
             audit_cached_fallback: true,
             matrix: ".infra/ci/cargo-matrix.json".into(),
             hook: "project-ci-check.sh".into(),

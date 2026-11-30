@@ -26,7 +26,7 @@ use serde::Deserialize;
 pub enum Task {
     /// Checks source formatting and project style rules.
     Style,
-    /// Runs lock, build, test, documentation, and packaging checks.
+    /// Runs lock, build, test, documentation, and optionally packaging checks.
     Verify,
     /// Runs strict workspace Clippy checks.
     Clippy,
