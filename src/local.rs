@@ -392,3 +392,34 @@ pub(crate) fn audit(project: &Path, spec: &CommandSpec, config: &LocalConfig, ex
     }
     bail!("cargo audit failed with {}", output.status)
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::execute;
+    use crate::CommandSpec;
+    use crate::execution::Execution;
+
+    #[test]
+    fn test_execute_reports_process_start_failure() {
+        let project = tempdir().expect("project directory");
+        std::fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"execute-failure-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let source = project.path().join("src");
+        std::fs::create_dir(&source).expect("source directory");
+        std::fs::write(source.join("lib.rs"), "pub fn fixture() {}\n").expect("source");
+        let execution = Execution::new(project.path()).expect("execution");
+        let command = CommandSpec {
+            executable: project.path().join("missing-command").to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: Default::default(),
+        };
+
+        let error = execute(project.path(), &command, &execution).expect_err("missing executable");
+        assert!(format!("{error:#}").contains("failed to start"));
+    }
+}

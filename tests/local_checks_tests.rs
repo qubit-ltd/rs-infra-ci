@@ -38,9 +38,14 @@ fn fixture(config: &str) -> TempDir {
         &dir,
         "cargo",
         r#"#!/bin/sh
-printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/raw-calls"
-case "$1" in +*) shift;; esac
-printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/calls"
+case " $* " in
+  *" --manifest-path "*) ;;
+  *)
+    printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/raw-calls"
+    case "$1" in +*) shift;; esac
+    printf '%s|%s|%s|%s\n' "$*" "$RUSTFLAGS" "$RUSTDOCFLAGS" "$CARGO_TARGET_DIR" >> "$PWD/calls"
+    ;;
+esac
 if [ "$1" = audit ] && [ -f audit-network ]; then
   case "$*" in *--no-fetch*) exit 0;; esac
   echo "couldn't fetch advisory database" >&2
@@ -52,7 +57,11 @@ if [ "$1" = fuzz ] && [ "$2" = --version ]; then
 fi
 if [ "$1" = audit ] && [ -f audit-vulnerability ]; then exit 1; fi
 if [ "$1" = update ]; then printf changed > Cargo.lock; fi
-if [ "$1" = metadata ]; then echo '{"packages":[{"name":"dep","version":"1.2.3"}]}'; fi
+if [ "$1" = metadata ]; then
+  target_directory=${CARGO_TARGET_DIR:-$PWD/target}
+  case "$target_directory" in /*) ;; *) target_directory="$PWD/$target_directory" ;; esac
+  printf '{"packages":[{"name":"dep","version":"1.2.3"}],"target_directory":"%s"}\n' "$target_directory"
+fi
 if [ -f fail ] && [ "$1" = test ]; then exit 9; fi
 "#,
     );
@@ -74,6 +83,9 @@ fn run(dir: &TempDir, operation: &str) -> Output {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env("HOME", dir.path())
+        .env_remove("RS_INFRA_BIN_DIR")
+        .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", "original")
         .output()
@@ -89,6 +101,9 @@ fn run_matrix(dir: &TempDir, args: &[&str]) -> Output {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env("HOME", dir.path())
+        .env_remove("RS_INFRA_BIN_DIR")
+        .env_remove("CARGO_TARGET_DIR")
         .output()
         .expect("matrix CLI")
 }
@@ -309,6 +324,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("RS_INFRA_BIN_DIR")
         .output()
         .expect("run CI with ignored coverage thresholds");
     assert!(ignored.status.success(), "{}", String::from_utf8_lossy(&ignored.stderr));
@@ -323,6 +339,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("RS_INFRA_BIN_DIR")
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg inherited")
         .env_remove("RUSTFLAGS")
         .output()
@@ -371,15 +388,18 @@ fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     assert!(calls.contains("clippy --all-targets --package one --no-default-features --features regex -- -D warnings"));
     assert!(calls.contains("|-D warnings|"));
     assert!(calls.contains("check --workspace --all-features"));
-    let target = dir
-        .path()
-        .canonicalize()
-        .expect("absolute project path")
-        .join("target/infra-feature-matrix");
-    assert!(target.is_absolute());
-    assert_eq!(calls.lines().count(), 5);
-    for call in calls.lines() {
-        assert_eq!(call.rsplit('|').next(), target.to_str(), "shared target: {call}");
+    let project = dir.path().canonicalize().expect("absolute project path");
+    let target_root = project.join("target/rs-infra-ci/run-");
+    let targets: Vec<_> = calls
+        .lines()
+        .map(|call| call.rsplit('|').next().expect("target directory"))
+        .collect();
+    assert_eq!(targets.len(), 5);
+    let target = targets[0];
+    assert!(target.starts_with(target_root.to_str().expect("target root")));
+    assert!(target.ends_with("/infra-feature-matrix"));
+    for actual in targets {
+        assert_eq!(actual, target, "matrix commands must share an isolated target");
     }
 }
 
@@ -390,7 +410,11 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
     let cargo_home = dir.path().join("cargo-home");
     fs::create_dir(&cargo_home).expect("Cargo home");
     fs::write(cargo_home.join("config.toml"), "[build]\nrustc-wrapper = 'sccache'\n").expect("Cargo wrapper config");
-    script(&dir, "cargo", "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n");
+    script(
+        &dir,
+        "cargo",
+        "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n",
+    );
     script(
         &dir,
         "rs-infra-coverage",
@@ -421,7 +445,10 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
         let output = command.output().expect("CLI");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.lines().any(|line| line == expected), "unexpected coverage environment: {stdout}");
+        assert!(
+            stdout.lines().any(|line| line == expected),
+            "unexpected coverage environment: {stdout}"
+        );
     }
 }
 
@@ -432,7 +459,7 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     script(
         &dir,
         "cargo",
-        "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$CARGO_TARGET_DIR\" >> calls\n",
+        "#!/bin/sh\nif [ \"$1\" = metadata ]; then target_directory=$CARGO_TARGET_DIR; case \"$target_directory\" in /*) ;; *) target_directory=\"$PWD/$target_directory\" ;; esac; printf '{\"target_directory\":\"%s\"}\\n' \"$target_directory\"; else printf '%s|%s|%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$CARGO_TARGET_DIR\" >> calls; fi\n",
     );
     script(
         &dir,
@@ -442,7 +469,7 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     script(
         &dir,
         "rs-infra-coverage",
-        "#!/bin/sh\ntest \"$RUSTC_WRAPPER\" = sccache && test \"$CARGO_INCREMENTAL\" = 1 && test \"$SCCACHE_ALLOW_INCREMENTAL\" = 1\n",
+        "#!/bin/sh\nif [ \"$RUSTC_WRAPPER\" != sccache ] || [ \"$CARGO_INCREMENTAL\" != 1 ] || [ \"$SCCACHE_ALLOW_INCREMENTAL\" != 1 ]; then printf 'wrapper=%s incremental=%s allow=%s\\n' \"$RUSTC_WRAPPER\" \"$CARGO_INCREMENTAL\" \"$SCCACHE_ALLOW_INCREMENTAL\" >&2; exit 1; fi\n",
     );
     fs::write(
         dir.path().join(".infra/ci/cargo-matrix.json"),
@@ -457,9 +484,13 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
             .args(["--project", project.to_str().expect("project")])
             .args(args)
             .env("PATH", &path)
+            .env("HOME", &project)
+            .env("CARGO_HOME", project.join("cargo-home"))
             .env("CARGO_TARGET_DIR", "chosen-target")
             .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER")
             .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
+            .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
             .env_remove("CARGO_INCREMENTAL")
             .env_remove("SCCACHE_ALLOW_INCREMENTAL")
             .env_remove("RS_INFRA_BIN_DIR")
@@ -475,14 +506,21 @@ fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("feature-matrix: completed in"));
     run(&["matrix", "run", "--check", "minimal"], Some("caller-wrapper"));
     let calls = fs::read_to_string(project.join("calls")).expect("calls");
-    let matrix_target = project.join("chosen-target/infra-feature-matrix");
-    assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
-        [
-            "sccache|0|nested-target".to_string(),
-            format!("sccache|0|{}", matrix_target.display()),
-            format!("caller-wrapper||{}", matrix_target.display()),
-        ]
+    let calls: Vec<_> = calls.lines().collect();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0], "sccache|0|nested-target");
+    let matrix_target = calls[1].rsplit('|').next().expect("matrix target");
+    let target_root = project.join("chosen-target/rs-infra-ci/run-");
+    assert!(matrix_target.starts_with(target_root.to_str().expect("target root")));
+    assert!(matrix_target.ends_with("/infra-feature-matrix"));
+    let second_matrix_target = calls[2]
+        .strip_prefix("caller-wrapper||")
+        .expect("caller wrapper target");
+    assert!(second_matrix_target.starts_with(target_root.to_str().expect("target root")));
+    assert!(second_matrix_target.ends_with("/infra-feature-matrix"));
+    assert_ne!(
+        matrix_target, second_matrix_target,
+        "separate invocations must use isolated targets"
     );
 }
 
@@ -857,6 +895,7 @@ fn test_relative_project_and_selected_toolchain_are_used() {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("RS_INFRA_BIN_DIR")
         .output()
         .expect("CLI");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

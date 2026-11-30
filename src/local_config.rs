@@ -50,7 +50,8 @@ pub(crate) struct LocalConfig {
     pub hook: String,
 }
 
-/// Defaults Verify to retaining package archive validation for existing projects.
+/// Defaults Verify to retaining package archive validation for existing
+/// projects.
 fn default_verify_package() -> bool {
     true
 }
@@ -186,4 +187,14 @@ fn is_pinned_nightly(value: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_verify_package;
+
+    #[test]
+    fn test_verify_package_defaults_to_enabled() {
+        assert!(default_verify_package());
+    }
 }

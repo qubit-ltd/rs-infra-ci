@@ -329,6 +329,66 @@ pub fn run_with_coverage_policy(project: &Path, tasks: Vec<Task>, enforce_thresh
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}"))),
+        (Err(error), Err(cleanup_error)) => {
+            Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::load_config;
+    use super::plan;
+    use super::run;
+
+    #[test]
+    fn test_load_config_reports_malformed_configuration() {
+        let project = tempdir().expect("project directory");
+        let config_dir = project.path().join(".infra/ci");
+        fs::create_dir_all(&config_dir).expect("CI configuration directory");
+        fs::write(config_dir.join("ci.toml"), "tasks = [\n").expect("malformed configuration");
+
+        assert!(load_config(project.path()).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_load_config_reports_read_failure() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempdir().expect("project directory");
+        let config_dir = project.path().join(".infra/ci");
+        fs::create_dir_all(&config_dir).expect("CI configuration directory");
+        symlink("/proc/self/mem", config_dir.join("ci.toml")).expect("unreadable configuration target");
+
+        let error = load_config(project.path()).expect_err("configuration read fails");
+        assert!(format!("{error:#}").contains("failed to read"));
+    }
+
+    #[test]
+    fn test_plan_and_run_accept_empty_task_selection() {
+        let project = tempdir().expect("project directory");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"empty-workflow-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let source = project.path().join("src");
+        fs::create_dir(&source).expect("source directory");
+        fs::write(source.join("lib.rs"), "pub fn fixture() {}\n").expect("source");
+        let tools = project.path().join(".infra/tools");
+        fs::create_dir_all(&tools).expect("tools directory");
+        fs::write(
+            tools.join("defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared defaults");
+
+        plan(project.path(), Vec::new()).expect("empty plan");
+        run(project.path(), Vec::new()).expect("empty run");
     }
 }

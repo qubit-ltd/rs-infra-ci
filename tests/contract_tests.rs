@@ -42,11 +42,7 @@ fn test_verify_job_contains_lock_and_all_verification_suites() {
 fn test_verify_package_switch_and_explicit_package_plans() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
-    fs::write(
-        project.path().join(".infra/tools/defaults.toml"),
-        SHARED_DEFAULTS,
-    )
-    .expect("shared defaults");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
 
     let verify_only = workflow(project.path(), &[Task::Verify]).expect("default Verify plan");
     assert!(verify_only[0].commands.iter().any(|command| {
@@ -56,8 +52,7 @@ fn test_verify_package_switch_and_explicit_package_plans() {
             .any(|args| args == ["run", "--suite", "package"])
     }));
 
-    let full = workflow(project.path(), &[Task::Verify, Task::Package])
-        .expect("full Verify and Package plan");
+    let full = workflow(project.path(), &[Task::Verify, Task::Package]).expect("full Verify and Package plan");
     assert_eq!(
         full.iter()
             .flat_map(|job| &job.commands)

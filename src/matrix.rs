@@ -20,7 +20,8 @@ use serde_json::json;
 
 use crate::CommandSpec;
 use crate::Task;
-use crate::execution::{Execution, cargo_target_directory};
+use crate::execution::Execution;
+use crate::execution::cargo_target_directory;
 use crate::local;
 use crate::local_config::LocalConfig;
 
@@ -327,9 +328,8 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
         checks = vec![check];
     }
     let target = execution.target_directory().join("infra-feature-matrix");
-    std::fs::create_dir_all(&target)
-        .with_context(|| format!("failed to create matrix target {}", target.display()))?;
-    let result = (|| -> Result<()> {
+    std::fs::create_dir_all(&target).with_context(|| format!("failed to create matrix target {}", target.display()))?;
+    (|| -> Result<()> {
         let lock = project.join("Cargo.lock");
         let baseline = match std::fs::read(&lock) {
             Ok(bytes) => Some(bytes),
@@ -387,8 +387,7 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
             result?;
         }
         Ok(())
-    })();
-    result
+    })()
 }
 
 /// Plans the project's validated feature checks as a GitHub Actions matrix.
@@ -428,6 +427,109 @@ pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}"))),
+        (Err(error), Err(cleanup_error)) => {
+            Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::LocalConfig;
+    use super::github_plan;
+    use super::run_matrix_check;
+    use super::run_selected;
+    use crate::execution::Execution;
+
+    #[test]
+    fn test_run_matrix_check_executes_a_selected_cargo_check() {
+        let project = tempdir().expect("project directory");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "pub fn fixture() {}\n").expect("source");
+        let ci_dir = project.path().join(".infra/ci");
+        fs::create_dir_all(&ci_dir).expect("CI configuration directory");
+        fs::write(ci_dir.join("ci.toml"), "tasks = ['feature-matrix']\n").expect("CI configuration");
+        fs::write(
+            ci_dir.join("cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check"]}]}"#,
+        )
+        .expect("matrix configuration");
+        let tools_dir = project.path().join(".infra/tools");
+        fs::create_dir_all(&tools_dir).expect("tools directory");
+        fs::write(
+            tools_dir.join("defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared defaults");
+
+        run_matrix_check(project.path(), "minimal").expect("selected matrix check");
+    }
+
+    #[test]
+    fn test_run_matrix_check_reports_unknown_selected_check() {
+        let project = tempdir().expect("project directory");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-unknown-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "pub fn fixture() {}\n").expect("source");
+        let ci_dir = project.path().join(".infra/ci");
+        fs::create_dir_all(&ci_dir).expect("CI configuration directory");
+        fs::write(
+            ci_dir.join("cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check"]}]}"#,
+        )
+        .expect("matrix configuration");
+        let tools_dir = project.path().join(".infra/tools");
+        fs::create_dir_all(&tools_dir).expect("tools directory");
+        fs::write(
+            tools_dir.join("defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared defaults");
+
+        let error = run_matrix_check(project.path(), "unknown").expect_err("unknown check");
+        assert!(format!("{error:#}").contains("unknown matrix check: unknown"));
+    }
+
+    #[test]
+    fn test_github_matrix_plan_handles_empty_configuration() {
+        let project = tempdir().expect("project directory");
+        let config = LocalConfig::default();
+
+        assert_eq!(
+            github_plan(project.path(), &config).expect("empty plan"),
+            serde_json::json!({"include": []})
+        );
+    }
+
+    #[test]
+    fn test_run_selected_reports_matrix_target_creation_failure() {
+        let project = tempdir().expect("project directory");
+        let ci_dir = project.path().join(".infra/ci");
+        fs::create_dir_all(&ci_dir).expect("CI configuration directory");
+        fs::write(
+            ci_dir.join("cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check"]}]}"#,
+        )
+        .expect("matrix configuration");
+        let target = project.path().join("target-file");
+        fs::write(&target, "not a directory").expect("target file");
+        let execution = Execution::for_matrix_target_test(target);
+
+        let error = run_selected(project.path(), &LocalConfig::default(), Some("minimal"), &execution)
+            .expect_err("matrix target cannot be created under a file");
+        assert!(format!("{error:#}").contains("failed to create matrix target"));
     }
 }

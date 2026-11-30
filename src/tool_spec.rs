@@ -59,3 +59,33 @@ impl ToolSpec {
         ]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ToolSpec;
+
+    #[test]
+    fn test_install_args_preserve_tool_identity_and_revision() {
+        let tool = ToolSpec {
+            source: "https://example.invalid/tool.git".into(),
+            revision: "0123456789abcdef0123456789abcdef01234567".into(),
+            binary: "tool".into(),
+            package: "package".into(),
+        };
+
+        assert_eq!(
+            tool.install_args(),
+            [
+                "install",
+                "--git",
+                "https://example.invalid/tool.git",
+                "--rev",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--locked",
+                "package",
+                "--bin",
+                "tool",
+            ]
+        );
+    }
+}
