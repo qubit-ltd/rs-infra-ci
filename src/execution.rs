@@ -30,9 +30,15 @@ static EXECUTION_NONCE: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Execution {
     /// Whether this invocation configured sccache.
     compiler_cache: bool,
+    /// Directory used to validate cleanup of an isolated target; borrowed mode
+    /// stores the caller-owned target directory here.
     target_parent: PathBuf,
+    /// Cargo target directory assigned to child commands for this invocation.
     target_directory: PathBuf,
+    /// Whether the target directory belongs to the caller and must be
+    /// preserved.
     borrowed_target: bool,
+    /// Whether cleanup has already removed the isolated target directory.
     cleaned: bool,
 }
 
@@ -129,10 +135,16 @@ impl Execution {
         }
     }
 
+    /// Returns the Cargo target directory assigned to child commands.
     pub(crate) fn target_directory(&self) -> &Path {
         &self.target_directory
     }
 
+    /// Removes this invocation's isolated target directory.
+    ///
+    /// Caller-owned target directories are preserved and treated as already
+    /// cleaned. Isolated directories are removed only when they remain under
+    /// the expected parent and have the expected run-specific name.
     pub(crate) fn cleanup(&mut self) -> Result<()> {
         if self.borrowed_target {
             self.cleaned = true;
@@ -156,7 +168,11 @@ impl Execution {
     }
 }
 
+/// Cleans up an isolated target directory if explicit cleanup has not
+/// completed successfully.
 impl Drop for Execution {
+    /// Removes an isolated target directory while preserving caller-owned
+    /// targets and targets whose cleanup already completed.
     fn drop(&mut self) {
         if self.cleaned || self.borrowed_target {
             return;
@@ -204,6 +220,20 @@ pub(crate) fn borrowed_cargo_target_dir() -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Resolves Cargo's target directory for a project by querying its metadata.
+///
+/// # Parameters
+///
+/// * `project` - Project directory containing the Cargo manifest.
+///
+/// # Returns
+///
+/// Cargo's absolute target directory.
+///
+/// # Errors
+///
+/// Returns an error if Cargo metadata cannot run or fails, its output is
+/// invalid, or `target_directory` is missing, is not a string, or is relative.
 pub(crate) fn cargo_target_directory(project: &Path) -> Result<PathBuf> {
     let manifest = project.join("Cargo.toml");
     let output = Command::new("cargo")
