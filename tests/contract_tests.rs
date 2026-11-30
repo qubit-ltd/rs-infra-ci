@@ -61,11 +61,7 @@ fn test_verify_package_is_opt_out_and_package_remains_explicitly_selectable() {
     let project = tempdir().expect("opt-out project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
-    fs::write(
-        project.path().join(".infra/tools/defaults.toml"),
-        SHARED_DEFAULTS,
-    )
-    .expect("defaults");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("defaults");
     fs::write(
         project.path().join(".infra/ci/ci.toml"),
         "tasks = ['verify']\n[local]\nverify_package = false\n",
@@ -90,11 +86,11 @@ fn test_verify_package_is_opt_out_and_package_remains_explicitly_selectable() {
     assert_eq!(only_package, [Task::Package]);
     let package_jobs = workflow(project.path(), &only_package).expect("explicit package workflow");
     assert_eq!(package_jobs[0].commands.len(), 1);
-    assert!(package_jobs[0].commands[0].args.ends_with(&[
-        "run".into(),
-        "--suite".into(),
-        "package".into(),
-    ]));
+    assert!(
+        package_jobs[0].commands[0]
+            .args
+            .ends_with(&["run".into(), "--suite".into(), "package".into(),])
+    );
 }
 
 #[test]

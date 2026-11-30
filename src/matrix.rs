@@ -442,3 +442,313 @@ pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod public_entrypoint_tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::plan_github_matrix;
+    use super::run_matrix_check;
+
+    #[test]
+    fn test_matrix_rejects_non_boolean_feature_switch() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check"],"allFeatures":"yes"}]}"#,
+        )
+        .expect("matrix");
+
+        let result = plan_github_matrix(project.path());
+        assert!(result.is_err());
+        assert!(
+            format!("{:#}", result.expect_err("non-boolean switch is invalid")).contains("allFeatures must be boolean")
+        );
+    }
+
+    #[test]
+    fn test_matrix_rejects_non_string_command_entry() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check",7]}]}"#,
+        )
+        .expect("matrix");
+
+        let result = plan_github_matrix(project.path());
+        assert!(result.is_err());
+        assert!(
+            format!("{:#}", result.expect_err("non-string command is invalid"))
+                .contains("commands entries must be strings")
+        );
+    }
+
+    #[test]
+    fn test_matrix_run_reports_target_creation_failure() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-target-failure\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+        let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
+        let blocked = execution.target_directory().join("infra-feature-matrix");
+        fs::write(&blocked, "not a directory").expect("block matrix target path");
+
+        let result = super::run(project.path(), &config, &execution);
+        assert!(result.is_err());
+        assert!(format!("{:#}", result.expect_err("blocked target fails")).contains("failed to create matrix target"));
+        execution.cleanup().expect("execution cleanup");
+    }
+
+    #[test]
+    fn test_public_matrix_plan_returns_empty_include_for_missing_matrix() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        let plan = plan_github_matrix(project.path()).expect("empty matrix plan");
+        assert_eq!(plan, serde_json::json!({"include": []}));
+    }
+
+    #[test]
+    fn test_public_matrix_plan_maps_configured_check_to_include_entry() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check","clippy"]}]}"#,
+        )
+        .expect("matrix");
+        let plan = plan_github_matrix(project.path()).expect("configured matrix plan");
+        assert_eq!(plan["include"][0]["name"], "minimal");
+        assert_eq!(plan["include"][0]["needs_clippy"], false);
+    }
+
+    #[test]
+    fn test_internal_matrix_plan_expands_non_empty_commands_and_skips_full_clippy() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = [\"clippy\"]\n").expect("CI task selection");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-plan-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["doc","doc-test","clippy"],"packages":["matrix-plan-fixture"],"features":["feature_a"],"defaultFeatures":false}]}"#,
+        )
+        .expect("matrix");
+        let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+        let commands = super::plan(project.path(), &config).expect("matrix plan");
+        assert_eq!(commands.len(), 2, "matrix Clippy is covered by full CI");
+        assert_eq!(commands[0].args[1], "doc");
+        assert!(commands[0].env.contains_key("RUSTDOCFLAGS"));
+        assert_eq!(
+            commands[1].args,
+            [
+                "+1.94.0",
+                "test",
+                "--doc",
+                "--package",
+                "matrix-plan-fixture",
+                "--no-default-features",
+                "--features",
+                "feature_a"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_internal_matrix_plan_and_run_accept_empty_checks() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-empty\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+        let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
+        assert!(super::plan(project.path(), &config).expect("empty plan").is_empty());
+        super::run(project.path(), &config, &execution).expect("empty run");
+        execution.cleanup().expect("cleanup");
+    }
+
+    #[test]
+    fn test_internal_matrix_run_executes_a_configured_check() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"minimal","commands":["check"]}]}"#,
+        )
+        .expect("matrix");
+        let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+        let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
+        super::run(project.path(), &config, &execution).expect("matrix check");
+        execution.cleanup().expect("cleanup");
+    }
+
+    #[test]
+    fn test_public_matrix_run_reports_unknown_check() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/tools")).expect("tool defaults directory");
+        fs::write(
+            project.path().join(".infra/tools/defaults.toml"),
+            "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+        )
+        .expect("shared tool defaults");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"matrix-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        let result = run_matrix_check(project.path(), "missing");
+        assert!(result.is_err());
+        assert!(format!("{:#}", result.expect_err("unknown check fails")).contains("unknown"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod dependency_coverage_tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_dependency_matrix_validates_metadata_in_isolated_process() {
+        const CHILD: &str = "RS_INFRA_TEST_MATRIX_DEPENDENCY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let project = tempdir().expect("project");
+            fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
+            fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+            fs::write(
+                project.path().join(".infra/tools/defaults.toml"),
+                "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+            )
+            .expect("shared defaults");
+            fs::write(
+                project.path().join("Cargo.toml"),
+                "[package]\nname = \"matrix-dependency-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            )
+            .expect("manifest");
+            fs::create_dir(project.path().join("src")).expect("source directory");
+            fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+            fs::write(
+                project.path().join(".infra/ci/cargo-matrix.json"),
+                r#"{"version":1,"checks":[{"name":"dependency","commands":["check"],"dependency":{"name":"fixture-dep","resolution":"precise","version":"1.2.3"}}]}"#,
+            )
+            .expect("matrix");
+            let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+            let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
+            super::run(project.path(), &config, &execution).expect("dependency matrix");
+            assert!(!project.path().join("Cargo.lock").exists(), "new lockfile is restored");
+            execution.cleanup().expect("cleanup");
+            return;
+        }
+
+        let sandbox = tempdir().expect("fake Cargo sandbox");
+        let bin = sandbox.path().join("bin");
+        let target = sandbox.path().join("cargo-target");
+        fs::create_dir_all(&bin).expect("fake Cargo bin");
+        fs::create_dir(&target).expect("fake Cargo target");
+        let cargo = bin.join("cargo");
+        fs::write(
+            &cargo,
+            r#"#!/bin/sh
+while [ "$#" -gt 0 ]; do case "$1" in +*) shift ;; *) break ;; esac; done
+case " $* " in
+  *" --no-deps "*) printf '{"target_directory":"%s"}' "$MATRIX_FAKE_TARGET" ;;
+  *" metadata "*) printf '%s' '{"packages":[{"name":"fixture-dep","version":"1.2.3"}]}' ;;
+  *) exit 0 ;;
+esac
+"#,
+        )
+        .expect("fake Cargo script");
+        let mut permissions = fs::metadata(&cargo).expect("fake Cargo metadata").permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&cargo, permissions).expect("make fake Cargo executable");
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "matrix::dependency_coverage_tests::test_dependency_matrix_validates_metadata_in_isolated_process",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .env("MATRIX_FAKE_TARGET", &target)
+            .env("RS_INFRA_SCCACHE", "0")
+            .output()
+            .expect("dependency-matrix child");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
+}

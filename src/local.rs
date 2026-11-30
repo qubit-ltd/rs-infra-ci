@@ -392,3 +392,145 @@ pub(crate) fn audit(project: &Path, spec: &CommandSpec, config: &LocalConfig, ex
     }
     bail!("cargo audit failed with {}", output.status)
 }
+
+#[cfg(test)]
+mod audit_entrypoint_tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::audit;
+    use crate::CommandSpec;
+    use crate::execution::Execution;
+    use crate::local_config::LocalConfig;
+
+    #[test]
+    fn test_audit_accepts_successful_command() {
+        let project = tempdir().expect("project");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"audit-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        let mut execution = Execution::new(project.path()).expect("execution");
+        let command = CommandSpec {
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf 'audit passed\\n'".into()],
+            env: BTreeMap::new(),
+        };
+        audit(project.path(), &command, &LocalConfig::default(), &execution).expect("successful audit");
+        execution.cleanup().expect("cleanup");
+    }
+
+    #[test]
+    fn test_hook_omits_missing_project_hook() {
+        let project = tempdir().expect("project");
+        let config = LocalConfig::default();
+        assert!(super::hook(project.path(), &config).expect("missing hook").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod local_command_tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::audit;
+    use super::ensure_fuzz;
+    use super::execute;
+    use super::rustup_toolchain;
+    use super::verify_fuzz;
+    use super::verify_loom;
+    use super::verify_suite;
+    use crate::CommandSpec;
+    use crate::execution::Execution;
+    use crate::local_config::LocalConfig;
+
+    fn project() -> tempfile::TempDir {
+        let project = tempdir().expect("project");
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"local-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        fs::create_dir(project.path().join("src")).expect("source directory");
+        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+        project
+    }
+
+    #[test]
+    fn test_verification_command_builders_preserve_suite_settings() {
+        let config = LocalConfig {
+            nightly_toolchain: "nightly-2026-06-05".into(),
+            fuzz_version: "0.13.2".into(),
+            ..LocalConfig::default()
+        };
+        assert!(
+            rustup_toolchain(&config, &["miri", "rust-src"])
+                .args
+                .contains(&"nightly-2026-06-05".into())
+        );
+        assert!(
+            verify_suite("test", &config)
+                .args
+                .ends_with(&["run".into(), "--suite".into(), "test".into()])
+        );
+        assert_eq!(
+            verify_fuzz(&config).env.get("RS_INFRA_FUZZ_MAX_LEN"),
+            Some(&"4096".into())
+        );
+        assert_eq!(verify_loom(&config).env.get("RUSTFLAGS"), Some(&"--cfg loom".into()));
+    }
+
+    #[test]
+    fn test_disabled_fuzz_mode_skips_fuzz_installation() {
+        let config = LocalConfig {
+            fuzz_mode: "disabled".into(),
+            ..LocalConfig::default()
+        };
+        let project = project();
+        let execution = Execution::new(project.path()).expect("execution");
+        ensure_fuzz(project.path(), &config, &execution).expect("disabled fuzz");
+    }
+
+    #[test]
+    fn test_execute_reports_failure_to_start_child() {
+        let project = project();
+        let execution = Execution::new(project.path()).expect("execution");
+        let command = CommandSpec {
+            executable: "/no/such/rs-infra-test-command".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        let error = execute(project.path(), &command, &execution).expect_err("missing command");
+        assert!(format!("{error:#}").contains("failed to start"));
+    }
+
+    #[test]
+    fn test_audit_reports_failure_to_start_child() {
+        let project = project();
+        let execution = Execution::new(project.path()).expect("execution");
+        let command = CommandSpec {
+            executable: "/no/such/rs-infra-audit".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        let error =
+            audit(project.path(), &command, &LocalConfig::default(), &execution).expect_err("missing audit command");
+        assert!(format!("{error:#}").contains("failed to start cargo audit"));
+    }
+
+    #[test]
+    fn test_load_config_reports_invalid_toml() {
+        let project = tempdir().expect("project");
+        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
+        fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = [\n").expect("invalid config");
+        let error = crate::workflow::load_config(project.path()).expect_err("invalid TOML");
+        assert!(format!("{error:#}").contains("failed to parse"));
+    }
+}

@@ -91,6 +91,7 @@ fn run(dir: &TempDir, operation: &str) -> Output {
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
         .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RS_INFRA_BIN_DIR")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env("RUSTFLAGS", "original")
         .output()
@@ -107,6 +108,7 @@ fn run_matrix(dir: &TempDir, args: &[&str]) -> Output {
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
         .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RS_INFRA_BIN_DIR")
         .output()
         .expect("matrix CLI")
 }
@@ -327,6 +329,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
             "PATH",
             format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
         )
+        .env_remove("RS_INFRA_BIN_DIR")
         .output()
         .expect("run CI with ignored coverage thresholds");
     assert!(ignored.status.success(), "{}", String::from_utf8_lossy(&ignored.stderr));
@@ -343,6 +346,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
         )
         .env("CARGO_ENCODED_RUSTFLAGS", "--cfg inherited")
         .env_remove("RUSTFLAGS")
+        .env_remove("RS_INFRA_BIN_DIR")
         .output()
         .expect("run CI with encoded Rust flags");
     assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
@@ -399,11 +403,24 @@ fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     for call in calls.lines() {
         let target = Path::new(call.rsplit('|').next().expect("Cargo target"));
         assert!(target.is_absolute(), "shared target: {call}");
-        let relative = target.strip_prefix(&target_root).expect("matrix target under project Cargo target");
+        let relative = target
+            .strip_prefix(&target_root)
+            .expect("matrix target under project Cargo target");
         let mut components = relative.components();
-        assert!(components.next().is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")), "isolated matrix target: {call}");
-        assert_eq!(components.next().and_then(|component| component.as_os_str().to_str()), Some("infra-feature-matrix"));
-        assert!(components.next().is_none(), "matrix target has no extra path components: {call}");
+        assert!(
+            components
+                .next()
+                .is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")),
+            "isolated matrix target: {call}"
+        );
+        assert_eq!(
+            components.next().and_then(|component| component.as_os_str().to_str()),
+            Some("infra-feature-matrix")
+        );
+        assert!(
+            components.next().is_none(),
+            "matrix target has no extra path components: {call}"
+        );
         if let Some(expected) = shared_target {
             assert_eq!(target, expected, "matrix commands share one target: {call}");
         } else {
@@ -419,7 +436,11 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
     let cargo_home = dir.path().join("cargo-home");
     fs::create_dir(&cargo_home).expect("Cargo home");
     fs::write(cargo_home.join("config.toml"), "[build]\nrustc-wrapper = 'sccache'\n").expect("Cargo wrapper config");
-    script(&dir, "cargo", "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n");
+    script(
+        &dir,
+        "cargo",
+        "#!/bin/sh\nprintf '{\"target_directory\":\"%s\"}\\n' \"$CARGO_TARGET_DIR\"\n",
+    );
     script(
         &dir,
         "rs-infra-coverage",
@@ -450,7 +471,10 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
         let output = command.output().expect("CLI");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.lines().any(|line| line == expected), "unexpected coverage environment: {stdout}");
+        assert!(
+            stdout.lines().any(|line| line == expected),
+            "unexpected coverage environment: {stdout}"
+        );
     }
 }
 
@@ -486,6 +510,8 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
     )
     .expect("matrix");
     let project = dir.path().canonicalize().expect("project");
+    let cargo_home = project.join("cargo-home");
+    fs::create_dir_all(&cargo_home).expect("isolated cargo home");
     let path = format!("{}:{}", project.display(), std::env::var("PATH").expect("PATH"));
     let run = |args: &[&str], wrapper: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
@@ -493,6 +519,7 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
             .args(["--project", project.to_str().expect("project")])
             .args(args)
             .env("PATH", &path)
+            .env("CARGO_HOME", &cargo_home)
             .env("CARGO_TARGET_DIR", "chosen-target")
             .env_remove("RUSTC_WRAPPER")
             .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
@@ -522,13 +549,32 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
         assert_eq!(actual_wrapper, wrapper);
         assert_eq!(actual_incremental, incremental);
         let target = Path::new(target);
-        assert!(target.is_absolute(), "matrix target must be absolute: {}", target.display());
+        assert!(
+            target.is_absolute(),
+            "matrix target must be absolute: {}",
+            target.display()
+        );
         let target_root = project.join("chosen-target/rs-infra-ci");
-        let relative_target = target.strip_prefix(&target_root).expect("matrix target under external target directory");
+        let relative_target = target
+            .strip_prefix(&target_root)
+            .expect("matrix target under external target directory");
         let mut components = relative_target.components();
-        assert!(components.next().is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")), "isolated matrix target: {}", target.display());
-        assert_eq!(components.next().and_then(|component| component.as_os_str().to_str()), Some("infra-feature-matrix"));
-        assert!(components.next().is_none(), "matrix target has no extra path components: {}", target.display());
+        assert!(
+            components
+                .next()
+                .is_some_and(|component| component.as_os_str().to_string_lossy().starts_with("run-")),
+            "isolated matrix target: {}",
+            target.display()
+        );
+        assert_eq!(
+            components.next().and_then(|component| component.as_os_str().to_str()),
+            Some("infra-feature-matrix")
+        );
+        assert!(
+            components.next().is_none(),
+            "matrix target has no extra path components: {}",
+            target.display()
+        );
     }
 }
 
