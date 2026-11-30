@@ -112,9 +112,7 @@ impl LocalConfig {
                 .and_then(|value| value.get(key))
                 .is_some_and(|value| value.as_str() != Some(expected))
             {
-                bail!(
-                    "{key} is managed by .infra/tools/defaults.toml; remove the project override"
-                );
+                bail!("{key} is managed by .infra/tools/defaults.toml; remove the project override");
             }
         }
         config.build_toolchain = Some(shared.build_toolchain);
@@ -134,23 +132,18 @@ impl LocalConfig {
             .into_iter()
             .flatten()
         {
-            if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_whitespace)
-            {
+            if value.is_empty() || value.starts_with('-') || value.chars().any(char::is_whitespace) {
                 bail!("invalid Cargo toolchain: {value}");
             }
         }
         if config.nightly_toolchain.is_empty()
             || config.nightly_toolchain.starts_with(['+', '-'])
             || config.nightly_toolchain.chars().any(char::is_whitespace)
-            || (config.nightly_toolchain.starts_with("nightly")
-                && !is_pinned_nightly(&config.nightly_toolchain))
+            || (config.nightly_toolchain.starts_with("nightly") && !is_pinned_nightly(&config.nightly_toolchain))
         {
             bail!("nightly_toolchain must be nightly-YYYY-MM-DD or a valid toolchain name");
         }
-        if !matches!(
-            config.fuzz_mode.as_str(),
-            "smoke" | "build-only" | "disabled"
-        ) {
+        if !matches!(config.fuzz_mode.as_str(), "smoke" | "build-only" | "disabled") {
             bail!("fuzz_mode must be smoke, build-only, or disabled");
         }
         if config.fuzz_seconds_per_target == 0 || config.fuzz_max_len == 0 {

@@ -16,9 +16,7 @@ fn test_remote_ci_bootstrap_uses_https_for_public_tools_repository() {
 
     assert!(updater.contains(&format!("repository={TOOLS_REPOSITORY_HTTPS}")));
     assert!(bootstrap.contains(&format!("manager_repo={TOOLS_REPOSITORY_HTTPS}")));
-    assert!(snapshot.contains(&format!(
-        "\"source_repository\": \"{TOOLS_REPOSITORY_HTTPS}\""
-    )));
+    assert!(snapshot.contains(&format!("\"source_repository\": \"{TOOLS_REPOSITORY_HTTPS}\"")));
     assert!(!updater.contains("git@github.com:"));
     assert!(!bootstrap.contains("git@github.com:"));
     assert!(!snapshot.contains("git@github.com:"));

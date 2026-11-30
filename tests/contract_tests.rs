@@ -43,22 +43,15 @@ fn test_verify_package_configuration_and_explicit_package_deduplication() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
-    fs::write(
-        project.path().join(".infra/tools/defaults.toml"),
-        SHARED_DEFAULTS,
-    )
-    .expect("shared defaults");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
 
     let default = workflow(project.path(), &[Task::Verify]).expect("default Verify");
     assert_eq!(default[0].commands.len(), 5);
-    assert!(
-        default[0]
-            .commands
-            .last()
-            .expect("package command")
-            .args
-            .ends_with(&["run".into(), "--suite".into(), "package".into(),])
-    );
+    assert!(default[0].commands.last().expect("package command").args.ends_with(&[
+        "run".into(),
+        "--suite".into(),
+        "package".into(),
+    ]));
 
     fs::write(
         project.path().join(".infra/ci/ci.toml"),
@@ -74,16 +67,15 @@ fn test_verify_package_configuration_and_explicit_package_deduplication() {
             .all(|command| command.args != ["run", "--suite", "package"])
     );
 
-    let explicit =
-        workflow(project.path(), &[Task::Verify, Task::Package]).expect("explicit package");
+    let explicit = workflow(project.path(), &[Task::Verify, Task::Package]).expect("explicit package");
     assert_eq!(explicit.len(), 2);
     assert_eq!(explicit[0].commands.len(), 4);
     assert_eq!(explicit[1].commands.len(), 1);
-    assert!(explicit[1].commands[0].args.ends_with(&[
-        "run".into(),
-        "--suite".into(),
-        "package".into(),
-    ]));
+    assert!(
+        explicit[1].commands[0]
+            .args
+            .ends_with(&["run".into(), "--suite".into(), "package".into(),])
+    );
 }
 
 #[test]
@@ -126,8 +118,7 @@ fn test_invalid_tool_pin_is_ignored_by_dynamic_workflow_resolution() {
 
 #[test]
 fn test_duplicate_jobs_are_rejected() {
-    let error = jobs(&[Task::Style, Task::Style], &Default::default())
-        .expect_err("duplicate tasks must be rejected");
+    let error = jobs(&[Task::Style, Task::Style], &Default::default()).expect_err("duplicate tasks must be rejected");
 
     assert!(error.to_string().contains("configured more than once"));
 }
@@ -135,13 +126,7 @@ fn test_duplicate_jobs_are_rejected() {
 #[test]
 fn test_task_selection_includes_dependency() {
     let selected = Config {
-        tasks: vec![
-            Task::Style,
-            Task::Verify,
-            Task::Coverage,
-            Task::Pages,
-            Task::Dependency,
-        ],
+        tasks: vec![Task::Style, Task::Verify, Task::Coverage, Task::Pages, Task::Dependency],
     }
     .select(&[])
     .expect("task selection");
@@ -151,9 +136,7 @@ fn test_task_selection_includes_dependency() {
 
 #[test]
 fn test_default_task_selection_includes_dependency() {
-    let selected = Config::default()
-        .select(&[])
-        .expect("default task selection");
+    let selected = Config::default().select(&[]).expect("default task selection");
 
     assert!(selected.contains(&Task::Dependency));
 }
@@ -163,16 +146,8 @@ fn test_platform_configuration_plans_one_independent_tool_command() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
-    fs::write(
-        project.path().join(".infra/ci/ci.toml"),
-        "tasks = ['platform']\n",
-    )
-    .expect("platform configuration");
-    fs::write(
-        project.path().join(".infra/tools/defaults.toml"),
-        SHARED_DEFAULTS,
-    )
-    .expect("shared defaults");
+    fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = ['platform']\n").expect("platform configuration");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
 
     let tasks = load_config(project.path())
         .expect("platform configuration loads")
@@ -198,15 +173,8 @@ fn test_platform_configuration_plans_one_independent_tool_command() {
             "check".to_owned(),
         ]
     );
-    assert!(
-        !Config::default()
-            .select(&[])
-            .expect("defaults")
-            .contains(&tasks[0])
-    );
-    let error = Config::default()
-        .select(&tasks)
-        .expect_err("platform requires opt-in");
+    assert!(!Config::default().select(&[]).expect("defaults").contains(&tasks[0]));
+    let error = Config::default().select(&tasks).expect_err("platform requires opt-in");
     assert!(error.to_string().contains("task 'platform' is not enabled"));
 }
 
@@ -225,11 +193,7 @@ package = "qubit-infra-dependency"
     )
     .expect("tool configuration");
 
-    let workflow = jobs(
-        &[Task::Dependency],
-        &load_tools(project.path()).expect("tools load"),
-    )
-    .expect("workflow jobs");
+    let workflow = jobs(&[Task::Dependency], &load_tools(project.path()).expect("tools load")).expect("workflow jobs");
     let command = &workflow[0].commands[0];
 
     assert_eq!(command.executable, "rs-infra-dependency");
@@ -253,16 +217,8 @@ fn test_project_workflow_uses_ci_configuration_and_can_be_planned() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools configuration directory");
-    fs::write(
-        project.path().join(".infra/ci/ci.toml"),
-        "tasks = ['style']\n",
-    )
-    .expect("CI configuration");
-    fs::write(
-        project.path().join(".infra/tools/defaults.toml"),
-        SHARED_DEFAULTS,
-    )
-    .expect("shared defaults");
+    fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = ['style']\n").expect("CI configuration");
+    fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
 
     let config = load_config(project.path()).expect("CI configuration loads");
     assert_eq!(config.tasks, [Task::Style]);

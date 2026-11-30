@@ -37,10 +37,7 @@ pub(crate) fn cargo(config: &LocalConfig, args: Vec<String>) -> CommandSpec {
     let toolchain = if args.first().is_some_and(|arg| arg.starts_with('+')) {
         None
     } else if args.first().is_some_and(|arg| arg == "clippy") {
-        config
-            .clippy_toolchain
-            .as_ref()
-            .or(config.build_toolchain.as_ref())
+        config.clippy_toolchain.as_ref().or(config.build_toolchain.as_ref())
     } else {
         config.build_toolchain.as_ref()
     };
@@ -124,24 +121,15 @@ pub(crate) fn hook(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSp
 ///
 /// Returns an error when a task's local configuration or project files cannot
 /// be resolved.
-pub(crate) fn commands(
-    project: &Path,
-    task: Task,
-    config: &LocalConfig,
-) -> Result<Option<Vec<CommandSpec>>> {
+pub(crate) fn commands(project: &Path, task: Task, config: &LocalConfig) -> Result<Option<Vec<CommandSpec>>> {
     let commands = match task {
         Task::Clippy | Task::CoverageCfgClippy => {
             if task == Task::CoverageCfgClippy && !config.coverage_cfg_clippy {
                 return Ok(Some(Vec::new()));
             }
-            let mut command = cargo(
-                config,
-                task.commands()[0].iter().map(|arg| (*arg).into()).collect(),
-            );
+            let mut command = cargo(config, task.commands()[0].iter().map(|arg| (*arg).into()).collect());
             if task == Task::CoverageCfgClippy {
-                command
-                    .env
-                    .insert("RUSTFLAGS".into(), "--cfg coverage".into());
+                command.env.insert("RUSTFLAGS".into(), "--cfg coverage".into());
             }
             vec![command]
         }
@@ -152,11 +140,7 @@ pub(crate) fn commands(
             rustup_toolchain(config, &["miri", "rust-src"]),
             cargo(
                 config,
-                vec![
-                    format!("+{}", config.nightly_toolchain),
-                    "miri".into(),
-                    "setup".into(),
-                ],
+                vec![format!("+{}", config.nightly_toolchain), "miri".into(), "setup".into()],
             ),
             verify_suite("miri", config),
         ],
@@ -225,11 +209,7 @@ fn verify_suite(suite: &str, config: &LocalConfig) -> CommandSpec {
     CommandSpec {
         executable: "rs-infra-verify".into(),
         args: vec!["run".into(), "--suite".into(), suite.into()],
-        env: [(
-            "RS_INFRA_NIGHTLY_TOOLCHAIN".into(),
-            config.nightly_toolchain.clone(),
-        )]
-        .into(),
+        env: [("RS_INFRA_NIGHTLY_TOOLCHAIN".into(), config.nightly_toolchain.clone())].into(),
     }
 }
 
@@ -250,10 +230,7 @@ fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
             "RS_INFRA_FUZZ_SECONDS_PER_TARGET".into(),
             config.fuzz_seconds_per_target.to_string(),
         ),
-        (
-            "RS_INFRA_FUZZ_MAX_LEN".into(),
-            config.fuzz_max_len.to_string(),
-        ),
+        ("RS_INFRA_FUZZ_MAX_LEN".into(), config.fuzz_max_len.to_string()),
     ]);
     command
 }
@@ -281,11 +258,7 @@ fn verify_loom(config: &LocalConfig) -> CommandSpec {
 /// * `start` - Time when the task started.
 /// * `result` - Result of the task.
 pub(crate) fn report_duration(name: &str, start: std::time::Instant, result: &Result<()>) {
-    let status = if result.is_ok() {
-        "completed"
-    } else {
-        "failed"
-    };
+    let status = if result.is_ok() { "completed" } else { "failed" };
     eprintln!("{name}: {status} in {:.2}s", start.elapsed().as_secs_f64());
 }
 
@@ -300,11 +273,7 @@ pub(crate) fn report_duration(name: &str, start: std::time::Instant, result: &Re
 /// * `project` - The project directory used for the Cargo version probe.
 /// * `config` - The exact cargo-fuzz version and mode configuration.
 /// * `execution` - Compiler cache settings for this CI invocation.
-pub(crate) fn ensure_fuzz(
-    project: &Path,
-    config: &LocalConfig,
-    execution: &Execution,
-) -> Result<()> {
+pub(crate) fn ensure_fuzz(project: &Path, config: &LocalConfig, execution: &Execution) -> Result<()> {
     if config.fuzz_mode == "disabled" {
         println!("fuzz: disabled; skipping cargo-fuzz installation");
         return Ok(());
@@ -350,10 +319,7 @@ pub(crate) fn ensure_fuzz(
 pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution) -> Command {
     let mut command = Command::new(&spec.executable);
     execution.apply(&mut command, spec);
-    command
-        .current_dir(project)
-        .args(&spec.args)
-        .envs(&spec.env);
+    command.current_dir(project).args(&spec.args).envs(&spec.env);
     if spec.env.contains_key("RUSTFLAGS") {
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
     }
@@ -397,12 +363,7 @@ pub(crate) fn execute(project: &Path, spec: &CommandSpec, execution: &Execution)
 ///
 /// Returns an error if the command cannot start, reports a non-retryable
 /// failure, or its cached-data retry fails.
-pub(crate) fn audit(
-    project: &Path,
-    spec: &CommandSpec,
-    config: &LocalConfig,
-    execution: &Execution,
-) -> Result<()> {
+pub(crate) fn audit(project: &Path, spec: &CommandSpec, config: &LocalConfig, execution: &Execution) -> Result<()> {
     let output = process(project, spec, execution)
         .output()
         .context("failed to start cargo audit")?;
@@ -424,9 +385,7 @@ pub(crate) fn audit(
         .iter()
         .any(|message| log.contains(message))
     {
-        eprintln!(
-            "warning: audit database fetch failed; retrying cached data. CI must also audit current data."
-        );
+        eprintln!("warning: audit database fetch failed; retrying cached data. CI must also audit current data.");
         let mut retry = spec.clone();
         retry.args.extend(["--no-fetch".into(), "--stale".into()]);
         return execute(project, &retry, execution);
