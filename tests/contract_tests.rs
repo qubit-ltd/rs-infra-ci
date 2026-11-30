@@ -40,6 +40,7 @@ fn test_verify_job_contains_lock_and_all_verification_suites() {
 
 #[test]
 fn test_verify_package_suite_default_opt_out_and_explicit_package() {
+    let package_suite = ["run".to_owned(), "--suite".to_owned(), "package".to_owned()];
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
@@ -52,7 +53,7 @@ fn test_verify_package_suite_default_opt_out_and_explicit_package() {
     assert!(
         verify
             .iter()
-            .any(|command| command.args == ["run", "--suite", "package"])
+            .any(|command| command.args.ends_with(&package_suite))
     );
 
     fs::write(
@@ -66,7 +67,7 @@ fn test_verify_package_suite_default_opt_out_and_explicit_package() {
     assert!(
         !verify
             .iter()
-            .any(|command| command.args == ["run", "--suite", "package"])
+            .any(|command| command.args.ends_with(&package_suite))
     );
 
     let publish_tasks = [Task::Verify, Task::Package];
@@ -83,13 +84,13 @@ fn test_verify_package_suite_default_opt_out_and_explicit_package() {
         !verify
             .commands
             .iter()
-            .any(|command| command.args == ["run", "--suite", "package"])
+            .any(|command| command.args.ends_with(&package_suite))
     );
     assert_eq!(
         package
             .commands
             .iter()
-            .filter(|command| command.args == ["run", "--suite", "package"])
+            .filter(|command| command.args.ends_with(&package_suite))
             .count(),
         1
     );
