@@ -8,6 +8,7 @@
 
 //! Arguments for the CI binary.
 
+use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
@@ -32,6 +33,9 @@ pub(crate) struct Cli {
     /// Override the number of parallel local feature matrix slots.
     #[arg(long)]
     pub(crate) matrix_jobs: Option<NonZeroUsize>,
+    /// Override the number of parallel local fuzz smoke slots.
+    #[arg(long)]
+    pub(crate) fuzz_jobs: Option<NonZeroU32>,
     /// Operation to perform.
     #[command(subcommand)]
     pub(crate) command: Command,

@@ -232,6 +232,9 @@ fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
         ),
         ("RS_INFRA_FUZZ_MAX_LEN".into(), config.fuzz_max_len.to_string()),
     ]);
+    if let Some(jobs) = config.fuzz_jobs {
+        command.env.insert("RS_INFRA_FUZZ_JOBS".into(), jobs.to_string());
+    }
     command
 }
 

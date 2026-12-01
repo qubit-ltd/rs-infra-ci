@@ -37,4 +37,5 @@ pub use workflow::plan_workflow;
 pub use workflow::run;
 pub use workflow::run_with_coverage_policy;
 pub use workflow::run_with_matrix_jobs;
+pub use workflow::run_with_slot_overrides;
 pub use workflow::workflow;

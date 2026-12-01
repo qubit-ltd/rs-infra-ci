@@ -6,6 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
+use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -140,7 +141,12 @@ pub fn jobs(tasks: &[Task], tools: &ToolConfig) -> Result<Vec<JobSpec>> {
 pub fn workflow(project: &Path, tasks: &[Task]) -> Result<Vec<JobSpec>> {
     let project = project.canonicalize().context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
-    let mut jobs = jobs(tasks, &load_tools(&project)?)?;
+    configured_workflow(&project, tasks, &config)
+}
+
+/// Expands the task list with the already-resolved project options.
+fn configured_workflow(project: &Path, tasks: &[Task], config: &LocalConfig) -> Result<Vec<JobSpec>> {
+    let mut jobs = jobs(tasks, &load_tools(project)?)?;
     for job in &mut jobs {
         if job.task == Task::Verify && !config.verify_package {
             job.commands
@@ -155,7 +161,7 @@ pub fn workflow(project: &Path, tasks: &[Task]) -> Result<Vec<JobSpec>> {
         if job.task == Task::Verify && tasks.contains(&Task::StrictDoc) {
             job.commands.retain(|command| command.args != ["run", "--suite", "doc"]);
         }
-        if let Some(commands) = local::commands(&project, job.task, &config)? {
+        if let Some(commands) = local::commands(project, job.task, config)? {
             job.commands = commands;
         }
         for command in &mut job.commands {
@@ -308,13 +314,39 @@ pub fn run_with_matrix_jobs(
     enforce_thresholds: bool,
     matrix_jobs: Option<NonZeroUsize>,
 ) -> Result<()> {
+    run_with_slot_overrides(project, tasks, enforce_thresholds, matrix_jobs, None)
+}
+
+/// Runs local CI with separate matrix and fuzz smoke slot overrides.
+///
+/// # Parameters
+///
+/// - `project`: Project source directory.
+/// - `tasks`: Tasks in execution order.
+/// - `enforce_thresholds`: Whether to enforce coverage thresholds.
+/// - `matrix_jobs`: Positive matrix slot override, if supplied.
+/// - `fuzz_jobs`: Positive fuzz smoke slot override, if supplied.
+///
+/// # Errors
+///
+/// Returns an error if configuration, execution, or cleanup fails.
+pub fn run_with_slot_overrides(
+    project: &Path,
+    tasks: Vec<Task>,
+    enforce_thresholds: bool,
+    matrix_jobs: Option<NonZeroUsize>,
+    fuzz_jobs: Option<NonZeroU32>,
+) -> Result<()> {
     let project = project.canonicalize().context("invalid project directory")?;
     let mut config = LocalConfig::load(&project)?;
     if let Some(jobs) = matrix_jobs {
         config.matrix_jobs = jobs.get();
     }
+    if let Some(jobs) = fuzz_jobs {
+        config.fuzz_jobs = Some(jobs);
+    }
     let bin_dir = std::env::var_os("RS_INFRA_BIN_DIR").map(PathBuf::from);
-    let jobs = workflow(&project, &tasks)?;
+    let jobs = configured_workflow(&project, &tasks, &config)?;
     let mut execution = Execution::new(&project)?;
     let result = (|| {
         for job in jobs {

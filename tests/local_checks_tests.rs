@@ -1151,3 +1151,34 @@ fn test_borrowed_target_requires_existing_absolute_directory() {
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("requires an existing absolute CARGO_TARGET_DIR"));
 }
+
+#[test]
+fn test_fuzz_jobs_override_reaches_the_verifier() {
+    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_jobs = 2\n");
+    script(
+        &dir,
+        "rs-infra-verify",
+        "#!/bin/sh\nprintf '%s\\n' \"$RS_INFRA_FUZZ_JOBS\" >> \"$PWD/fuzz-jobs\"\n",
+    );
+    let configured = run(&dir, "check");
+    assert!(configured.status.success(), "{configured:?}");
+
+    let overridden = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            dir.path().to_str().expect("project"),
+            "--fuzz-jobs",
+            "8",
+            "check",
+        ])
+        .env(
+            "PATH",
+            format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+        )
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RS_INFRA_BIN_DIR")
+        .output()
+        .expect("CLI");
+    assert!(overridden.status.success(), "{overridden:?}");
+    assert_eq!(fs::read_to_string(dir.path().join("fuzz-jobs")).unwrap(), "2\n8\n");
+}

@@ -8,6 +8,7 @@
 
 //! Project-specific CI options combined with installed shared tool versions.
 
+use std::num::NonZeroU32;
 use std::path::Component;
 use std::path::Path;
 
@@ -35,6 +36,8 @@ pub(crate) struct LocalConfig {
     pub fuzz_seconds_per_target: u32,
     /// Maximum input size passed to each fuzz target.
     pub fuzz_max_len: u32,
+    /// Optional slot limit for Linux prebuilt fuzz smoke targets.
+    pub fuzz_jobs: Option<NonZeroU32>,
     /// Exact cargo-fuzz version installed before configured fuzz checks.
     pub fuzz_version: String,
     /// Whether to run the coverage-configured Clippy pass.
@@ -61,6 +64,7 @@ impl Default for LocalConfig {
             fuzz_mode: "smoke".into(),
             fuzz_seconds_per_target: 10,
             fuzz_max_len: 4096,
+            fuzz_jobs: None,
             fuzz_version: String::new(),
             coverage_cfg_clippy: false,
             verify_package: true,
