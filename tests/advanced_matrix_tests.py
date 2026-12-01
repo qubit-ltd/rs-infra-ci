@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -72,6 +73,30 @@ class AdvancedMatrixTests(unittest.TestCase):
         self.assertIn('needs: [advanced-verification-plan]', job)
         self.assertIn('matrix: ${{ fromJSON(needs.advanced-verification-plan.outputs.matrix) }}', job)
         self.assertNotIn('suite-config', job)
+
+    def test_execution_concurrency_defaults_and_fuzz_scope(self):
+        workflow = WORKFLOW.read_text()
+        for name, default in [('feature-matrix-max-parallel', 8), ('fuzz-jobs', 4)]:
+            self.assertRegex(workflow, rf'      {name}:\n        description: [^\n]+\n'
+                                       rf'        type: number\n        default: {default}\n')
+        step = re.search(r'      - name: Run configured infrastructure suite\n(.*?)'
+                         r'\n      - name:', workflow, re.S)
+        self.assertIsNotNone(step)
+        self.assertIn("VERIFY_SUITE: ${{ matrix.suite }}", step[1])
+        self.assertIn("FUZZ_JOBS: ${{ inputs.fuzz-jobs }}", step[1])
+        script = '\n'.join(line[10:] for line in step[1].split('        run: |\n')[1].splitlines())
+        with tempfile.TemporaryDirectory() as directory:
+            entrypoint = Path(directory) / '.infra/bin/infra-tool.sh'
+            entrypoint.parent.mkdir(parents=True)
+            entrypoint.write_text('#!/bin/bash\nprintf "%s" "${RS_INFRA_FUZZ_JOBS-unset}"\n')
+            entrypoint.chmod(0o755)
+            for suite, jobs, expected in [('fuzz', '4', '4'), ('fuzz', '2', '2'),
+                                          ('fuzz', '0', 'unset'), ('audit', '4', 'unset')]:
+                with self.subTest(suite=suite, jobs=jobs):
+                    env = dict(os.environ, GITHUB_WORKSPACE=directory, VERIFY_SUITE=suite, FUZZ_JOBS=jobs)
+                    env.pop('RS_INFRA_FUZZ_JOBS', None)
+                    self.assertEqual(subprocess.check_output(['bash', '-ec', script], cwd=directory,
+                                                             env=env, text=True), expected)
 
     def test_invalid_runner_list_fails_planning(self):
         for runners in ['"ubuntu-latest"', '[]', '["windows-latest"]', '[1]']:
