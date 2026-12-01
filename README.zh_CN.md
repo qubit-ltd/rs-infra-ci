@@ -51,6 +51,7 @@ coverage_cfg_clippy = false
 # CI 必须使用最新漏洞库、不允许缓存回退时，设为 false。
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
+matrix_jobs = 2
 hook = "project-ci-check.sh"
 # 项目启用相应配置时，将高级任务加入 `tasks`。
 fuzz_mode = "smoke"
@@ -73,7 +74,7 @@ fuzz_max_len = 4096
 | `strict-doc` | 使用 `RUSTDOCFLAGS="-D warnings -D missing-docs"` 执行 verifier 的 doc suite；同时选中时会替代 `verify` 中普通 doc 检查 |
 | `readme` | `rs-infra-verify run --suite readme` |
 | `release-build` | 使用 `build_toolchain` 执行 `cargo build --release --verbose` |
-| `feature-matrix` | 按配置文件顺序执行每个检查及其命令 |
+| `feature-matrix` | 按本机槽位执行 feature 检查，每档内部保持命令顺序 |
 | `project-hook` | 在项目根目录运行指定的普通可执行文件；不存在则跳过，文件无效或非零退出则失败；Windows 使用 Bash |
 | `miri` | 安装指定 nightly 的 Miri/rust-src 组件，运行 `miri setup`，再执行已配置的 Miri suite |
 | `address-sanitizer` | 安装指定 nightly 的 rust-src 组件，再执行已配置的 AddressSanitizer suite |
@@ -110,10 +111,16 @@ fuzz_max_len = 4096
 "version": "1.2.3"}`，或 `"dependency": {"name": "example", "resolution": "latest"}`。
 工具先更新依赖，验证只解析到一个版本（`precise` 还要求版本完全匹配），再以
 `--locked` 执行检查。每次依赖检查结束后恢复原 Cargo.lock，命令失败也会恢复；
-原先不存在锁文件时会删除本次生成的锁文件。所有检查共用
-`target/infra-feature-matrix` 产物目录，由 Cargo fingerprints 管理不同 feature、
-依赖解析及工具链之间的产物兼容性。进程被强制终止时可能无法恢复；
-不要在同一项目中并发写入锁文件。
+原先不存在锁文件时会删除本次生成的锁文件。进程被强制终止时可能无法恢复，
+修改锁文件的命令应独占 checkout。
+
+本机 feature 矩阵默认使用两个槽位。可以在 `.infra/ci/ci.toml` 中配置
+`[local].matrix_jobs`，也可用 `./.infra/bin/ci-check.sh --matrix-jobs 4`
+覆盖单次执行（直接调用为 `rs-infra-ci --project . --matrix-jobs 4 check`）。
+设为 1 时串行。并行档使用 `--locked`，每个槽位复用自己的 target 目录，
+Cargo 和测试线程默认预算分摊给活动槽。包含依赖切换或 `"parallel": false`
+的档独占执行。对写入共享 checkout 路径或依赖独占测试资源的档，应显式关闭并行。
+没有锁文件的项目串行执行。
 
 可复用的 `github-ci.yml` 默认先校验这份配置，再为每个检查创建独立的
 GitHub Actions job。最多同时运行四项；某项失败后，其他项继续完成。项目可用

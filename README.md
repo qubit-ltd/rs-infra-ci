@@ -53,6 +53,7 @@ coverage_cfg_clippy = false
 # Set false when CI must use current advisory data without a cached fallback.
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
+matrix_jobs = 2
 hook = "project-ci-check.sh"
 # Add configured suites to `tasks` when the project opts in to them.
 fuzz_mode = "smoke"
@@ -77,7 +78,7 @@ execution. Options come from `.infra`, not legacy `RS_CI_*` or
 | `strict-doc` | Runs the verifier doc suite with `RUSTDOCFLAGS="-D warnings -D missing-docs"`; replaces the ordinary doc suite inside `verify` when both are selected |
 | `readme` | `rs-infra-verify run --suite readme` |
 | `release-build` | `cargo build --release --verbose` using `build_toolchain` |
-| `feature-matrix` | Execute each configured check and each command in file order |
+| `feature-matrix` | Run feature checks in local slots, preserving command order within each check |
 | `project-hook` | Run the configured regular, executable file from the project root; absence skips, invalid files or nonzero exit fail; Windows uses Bash |
 | `miri` | Install the configured nightly Miri/rust-src components, run `miri setup`, then execute the configured Miri suite |
 | `address-sanitizer` | Install the configured nightly rust-src component, then execute the configured AddressSanitizer suite |
@@ -118,10 +119,18 @@ The runner updates that dependency, verifies exactly one resolved version
 (and an exact match for `precise`), then runs the check with `--locked`.
 It restores the original Cargo.lock after each dependency check, including
 command failure, and removes a newly generated lockfile if none existed.
-All checks share `target/infra-feature-matrix`; Cargo fingerprints manage
-artifact compatibility across features, dependency resolutions, and toolchains.
-Abrupt process termination can prevent restoration; do not run concurrent
-lockfile writers in the same project.
+Abrupt process termination can prevent restoration. Run lockfile writers
+exclusively within the checkout.
+
+Local feature checks use two slots by default. Set `[local].matrix_jobs` in
+`.infra/ci/ci.toml` or override it for one invocation with
+`./.infra/bin/ci-check.sh --matrix-jobs 4` (direct CLI:
+`rs-infra-ci --project . --matrix-jobs 4 check`). Use 1 for serial execution.
+Parallel checks use `--locked` and reuse a separate target directory per slot.
+The runner splits its default Cargo and test-thread budgets across active slots.
+A check with `"parallel": false` or a dependency upgrade runs exclusively.
+Use the explicit exclusion for checks that write to shared checkout paths or
+require exclusive test resources. Projects without a lockfile run serially.
 
 The reusable `github-ci.yml` validates this file and runs each check as a
 separate GitHub Actions job by default. It runs at most four checks at once and
