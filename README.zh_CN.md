@@ -129,7 +129,7 @@ Cargo 和测试线程默认预算分摊给活动槽。包含依赖切换或 `"pa
 没有锁文件的项目串行执行。
 
 可复用的 `github-ci.yml` 默认先校验这份配置，再为每个检查创建独立的
-GitHub Actions job。最多同时运行四项；某项失败后，其他项继续完成。项目可用
+GitHub Actions job。默认最多同时运行八项，某项失败后其他项继续完成。项目可用
 `feature-matrix-enabled: false` 关闭矩阵，或通过
 `feature-matrix-max-parallel` 调整正整数并行上限。启用
 `feature-matrix-prefetch: true` 时，规划 job 只获取一次锁定的依赖，并通过
@@ -239,5 +239,9 @@ AddressSanitizer 必须通过 `sanitizers = ["address"]` 启用。
 启用后的内存检查默认只使用 Ubuntu。如需增加 macOS，在调用任务的 `with` 中设置
 `memory-check-os: '["ubuntu-latest", "macos-26", "macos-26-intel"]'`。
 该输入独立于 `verify-os`，仅接受 Ubuntu/macOS runner 标签。Audit 仍默认在 Ubuntu 上启用。
+
+Linux fuzz smoke 一次构建全部目标，默认同时运行最多四个目标。可在调用任务的
+`with` 中通过 `fuzz-jobs` 调整上限，设为 `0` 时使用串行的 `cargo fuzz run`。
+该参数仅用于 smoke 套件。
 
 新运行及完整重跑会重新解析 `@main`；只重跑失败任务或单个任务会沿用首次运行的共享工作流 SHA。
