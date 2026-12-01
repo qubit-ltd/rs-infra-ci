@@ -61,6 +61,13 @@ fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
 ```
 
+On Linux, opt into prebuilt fuzz smoke with `[local].fuzz_jobs = 2` or
+`./.infra/bin/ci-check.sh --fuzz-jobs 2`. The verifier builds all targets once
+and runs at most that many target binaries at once. This limit is independent
+of `--matrix-jobs`; the fuzz task runs at its existing position. An unset
+setting preserves the existing smoke path. Keep the default path for targets
+that depend on Cargo-specific runtime setup or shared writable fixtures.
+
 The shared `.infra/tools/defaults.toml` supplies `build_toolchain`,
 `clippy_toolchain`, `nightly_toolchain`, and `fuzz_version`. Project copies of
 these values may remain during migration only when they match the installed

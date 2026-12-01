@@ -59,6 +59,12 @@ fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
 ```
 
+Linux 可通过 `[local].fuzz_jobs = 2` 或
+`./.infra/bin/ci-check.sh --fuzz-jobs 2` 启用预构建并行 smoke。
+验证器一次构建全部 target，再按该槽位上限运行各二进制。此上限独立于
+`--matrix-jobs`，fuzz 任务执行顺序保持原样。省略设置时保留原有 smoke 路径，
+依赖 Cargo 特有运行环境或共享可写 fixture 的 target 可继续使用原路径。
+
 公共的 `.infra/tools/defaults.toml` 提供 `build_toolchain`、`clippy_toolchain`、
 `nightly_toolchain` 和 `fuzz_version`。迁移期间，项目中保留相同的旧值仍可运行；
 不同值会校验失败。文件路径相对于项目根目录。未知的 `[local]` 配置项或无效配置
