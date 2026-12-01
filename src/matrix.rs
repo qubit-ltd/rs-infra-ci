@@ -364,11 +364,32 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
 }
 
 /// Identifies checks that need exclusive access to the working tree.
+///
+/// # Parameters
+///
+/// - `check`: Validated matrix entry.
+///
+/// # Returns
+///
+/// Whether the entry requires exclusive execution.
 fn serial_check(check: &Value) -> bool {
     check.get("dependency").is_some() || check["parallel"] == false
 }
 
 /// Runs a contiguous group of read-only checks with reusable target slots.
+///
+/// # Parameters
+///
+/// - `project`: Checkout under test.
+/// - `config`: Validated project CI options.
+/// - `batch`: Contiguous entries eligible for parallel execution.
+/// - `target`: Parent directory for slot targets.
+/// - `execution`: Child process execution settings.
+/// - `workers`: Number of available slots.
+///
+/// # Errors
+///
+/// Returns an error after joining all workers if any slot fails.
 fn run_parallel(
     project: &Path,
     config: &LocalConfig,
@@ -404,6 +425,19 @@ fn run_parallel(
 }
 
 /// Executes one check and restores the lockfile after dependency scenarios.
+///
+/// # Parameters
+///
+/// - `project`: Checkout under test.
+/// - `config`: Validated project CI options.
+/// - `check`: Matrix entry to run.
+/// - `target`: Target directory for its commands.
+/// - `execution`: Child process execution settings.
+/// - `jobs`: Per-command budget when running in a parallel slot.
+///
+/// # Errors
+///
+/// Returns a command, dependency resolution, or lockfile restoration error.
 fn run_check(
     project: &Path,
     config: &LocalConfig,

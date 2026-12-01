@@ -145,6 +145,16 @@ pub fn workflow(project: &Path, tasks: &[Task]) -> Result<Vec<JobSpec>> {
 }
 
 /// Expands the task list with the already-resolved project options.
+///
+/// # Parameters
+///
+/// - `project`: Canonical project directory.
+/// - `tasks`: Tasks in execution order.
+/// - `config`: Validated local configuration with overrides applied.
+///
+/// # Errors
+///
+/// Returns a tool configuration, task planning, or project configuration error.
 fn configured_workflow(project: &Path, tasks: &[Task], config: &LocalConfig) -> Result<Vec<JobSpec>> {
     let mut jobs = jobs(tasks, &load_tools(project)?)?;
     for job in &mut jobs {
