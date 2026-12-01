@@ -27,6 +27,10 @@ on:
         description: Compile fuzz targets with warnings denied
         type: boolean
         default: false
+      fuzz-jobs:
+        description: Maximum concurrent targets in the Linux fuzz smoke suite (0 uses serial cargo fuzz run)
+        type: number
+        default: 4
       fuzz-max-len:
         description: Maximum fuzz input length for the infrastructure suite
         type: string
@@ -46,7 +50,7 @@ on:
       feature-matrix-max-parallel:
         description: Maximum number of concurrent feature matrix checks
         type: number
-        default: 4
+        default: 8
       derive-coverage:
         description: Run derive macro coverage checks and require them for Pages
         type: boolean
@@ -516,11 +520,21 @@ jobs:
             address-sanitizer) rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src ;;
           esac
       - name: Run configured infrastructure suite
+        env:
+          VERIFY_SUITE: ${{ matrix.suite }}
+          FUZZ_JOBS: ${{ inputs.fuzz-jobs }}
         run: |
-          if [ "${{ matrix.suite }}" = "loom" ]; then
-            export RUSTFLAGS="--cfg loom"
-          fi
-          ./.infra/bin/infra-tool.sh rs-infra-verify --project "$GITHUB_WORKSPACE" run --suite "${{ matrix.suite }}"
+          case "$VERIFY_SUITE" in
+            loom) export RUSTFLAGS="--cfg loom" ;;
+            fuzz)
+              if [ "$FUZZ_JOBS" = 0 ]; then
+                unset RS_INFRA_FUZZ_JOBS
+              else
+                export RS_INFRA_FUZZ_JOBS="$FUZZ_JOBS"
+              fi
+              ;;
+          esac
+          ./.infra/bin/infra-tool.sh rs-infra-verify --project "$GITHUB_WORKSPACE" run --suite "$VERIFY_SUITE"
       - name: Upload fuzz crash artifacts
         if: ${{ failure() && matrix.suite == 'fuzz' }}
         uses: actions/upload-artifact@v7

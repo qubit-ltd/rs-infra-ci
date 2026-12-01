@@ -140,7 +140,7 @@ Use the explicit exclusion for checks that write to shared checkout paths or
 require exclusive test resources. Projects without a lockfile run serially.
 
 The reusable `github-ci.yml` validates this file and runs each check as a
-separate GitHub Actions job by default. It runs at most four checks at once and
+separate GitHub Actions job by default. It runs up to eight checks at once and
 lets other checks finish when one fails. Projects may set
 `feature-matrix-enabled: false` to skip the matrix or set
 `feature-matrix-max-parallel` to another positive limit. With
@@ -266,6 +266,10 @@ Enabled memory checks default to Ubuntu. To opt into macOS as well, set
 `memory-check-os: '["ubuntu-latest", "macos-26", "macos-26-intel"]'` in the calling
 job's `with` inputs. This input is independent of `verify-os` and accepts only
 Ubuntu/macOS runner labels. Audit remains enabled on Ubuntu by default.
+
+Linux fuzz smoke builds all targets once and runs up to four targets at a time.
+Override the limit with `fuzz-jobs` in the calling job's `with` inputs. Set it to
+`0` to use serial `cargo fuzz run`. This input applies to the smoke suite.
 
 New runs and full reruns resolve `@main` again. Rerunning only failed jobs or a
 specific job retains the reusable workflow SHA from the first attempt.
