@@ -382,6 +382,62 @@ fn test_clippy_and_coverage_cfg_are_strict_and_scoped() {
 }
 
 #[test]
+fn test_local_matrix_uses_two_slots_and_waits_before_exclusive_checks() {
+    let dir = fixture("tasks = ['feature-matrix']\n");
+    fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lockfile");
+    fs::write(
+        dir.path().join(".infra/ci/cargo-matrix.json"),
+        r#"{"version":1,"checks":[
+            {"name":"first","commands":["test"],"features":["first"]},
+            {"name":"second","commands":["test"],"features":["second"]},
+            {"name":"exclusive","commands":["test"],"features":["exclusive"],"parallel":false}
+        ]}"#,
+    )
+    .expect("matrix");
+    let cargo = dir.path().join("cargo");
+    let mut fake = fs::read_to_string(&cargo).expect("fake cargo");
+    fake.push_str(
+        r#"
+case " $* " in
+  *" --features first "*|*" --features second "*)
+    case " $* " in *" --locked "*) ;; *) exit 10;; esac
+    feature=
+    for arg do case "$arg" in first|second) feature=$arg;; esac; done
+    touch "$feature.started"
+    count=0
+    while [ ! -f first.started ] || [ ! -f second.started ]; do
+      count=$((count + 1))
+      [ "$count" -lt 100 ] || exit 11
+      sleep .02
+    done
+    touch "$feature.done"
+    ;;
+  *" --features exclusive "*)
+    [ -f first.done ] && [ -f second.done ] || exit 12
+    ;;
+esac
+"#,
+    );
+    fs::write(cargo, fake).expect("fake Cargo commands");
+    let output = run(&dir, "check");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("using up to 2 local slots"));
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
+    for (feature, dir_suffix) in [
+        ("first", "slot-1"),
+        ("second", "slot-2"),
+        ("exclusive", "infra-feature-matrix"),
+    ] {
+        let call = calls
+            .lines()
+            .find(|call| call.contains(&format!("--features {feature}")))
+            .expect("feature call");
+        assert!(call.ends_with(dir_suffix), "{call}");
+    }
+    assert_eq!(fs::read_to_string(dir.path().join("Cargo.lock")).unwrap(), "baseline");
+}
+
+#[test]
 fn test_matrix_preserves_feature_package_doc_and_clippy_semantics() {
     let dir = fixture("tasks = ['feature-matrix']\n");
     fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"minimal","commands":["test","doc","doc-test","clippy"],"defaultFeatures":false,"features":["regex"],"packages":["one"]},{"name":"all","commands":["check"],"allFeatures":true}]}"#).expect("matrix");

@@ -15,7 +15,7 @@ use qubit_infra_ci::load_config;
 use qubit_infra_ci::plan_github_matrix;
 use qubit_infra_ci::plan_workflow;
 use qubit_infra_ci::run_matrix_check;
-use qubit_infra_ci::run_with_coverage_policy;
+use qubit_infra_ci::run_with_matrix_jobs;
 
 mod cli;
 mod command;
@@ -60,7 +60,7 @@ fn execute() -> Result<()> {
             if matches!(cli.command, Command::Plan) {
                 plan_workflow(&cli.project, &tasks)
             } else {
-                run_with_coverage_policy(&cli.project, tasks, !cli.ignore_coverage_thresholds)
+                run_with_matrix_jobs(&cli.project, tasks, !cli.ignore_coverage_thresholds, cli.matrix_jobs)
             }
         }
         Command::Matrix {

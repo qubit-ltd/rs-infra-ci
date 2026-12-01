@@ -6,6 +6,7 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -286,8 +287,32 @@ pub fn run(project: &Path, tasks: Vec<Task>) -> Result<()> {
 /// Returns an error when planning or a task fails, including a coverage
 /// threshold failure when `enforce_thresholds` is true.
 pub fn run_with_coverage_policy(project: &Path, tasks: Vec<Task>, enforce_thresholds: bool) -> Result<()> {
+    run_with_matrix_jobs(project, tasks, enforce_thresholds, None)
+}
+
+/// Runs the local CI tasks with an optional feature matrix slot override.
+///
+/// # Parameters
+///
+/// - `project`: Project source directory.
+/// - `tasks`: Tasks in execution order.
+/// - `enforce_thresholds`: Whether to enforce coverage thresholds.
+/// - `matrix_jobs`: Positive slot count overriding the project setting.
+///
+/// # Errors
+///
+/// Returns a configuration, task, or cleanup failure.
+pub fn run_with_matrix_jobs(
+    project: &Path,
+    tasks: Vec<Task>,
+    enforce_thresholds: bool,
+    matrix_jobs: Option<NonZeroUsize>,
+) -> Result<()> {
     let project = project.canonicalize().context("invalid project directory")?;
-    let config = LocalConfig::load(&project)?;
+    let mut config = LocalConfig::load(&project)?;
+    if let Some(jobs) = matrix_jobs {
+        config.matrix_jobs = jobs.get();
+    }
     let bin_dir = std::env::var_os("RS_INFRA_BIN_DIR").map(PathBuf::from);
     let jobs = workflow(&project, &tasks)?;
     let mut execution = Execution::new(&project)?;

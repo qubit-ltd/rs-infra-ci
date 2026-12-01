@@ -8,6 +8,7 @@
 
 //! Arguments for the CI binary.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -28,6 +29,9 @@ pub(crate) struct Cli {
     /// Allow coverage threshold shortfalls while still running coverage.
     #[arg(long)]
     pub(crate) ignore_coverage_thresholds: bool,
+    /// Override the number of parallel local feature matrix slots.
+    #[arg(long)]
+    pub(crate) matrix_jobs: Option<NonZeroUsize>,
     /// Operation to perform.
     #[command(subcommand)]
     pub(crate) command: Command,

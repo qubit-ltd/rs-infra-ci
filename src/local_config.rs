@@ -43,6 +43,8 @@ pub(crate) struct LocalConfig {
     pub verify_package: bool,
     /// Whether network failures may fall back to cached RustSec data.
     pub audit_cached_fallback: bool,
+    /// Maximum number of parallel local feature matrix checks.
+    pub matrix_jobs: usize,
     /// Project-relative matrix configuration path.
     pub matrix: String,
     /// Project-relative optional executable hook path.
@@ -63,6 +65,7 @@ impl Default for LocalConfig {
             coverage_cfg_clippy: false,
             verify_package: true,
             audit_cached_fallback: true,
+            matrix_jobs: 2,
             matrix: ".infra/ci/cargo-matrix.json".into(),
             hook: "project-ci-check.sh".into(),
         }
@@ -145,6 +148,9 @@ impl LocalConfig {
         }
         if !matches!(config.fuzz_mode.as_str(), "smoke" | "build-only" | "disabled") {
             bail!("fuzz_mode must be smoke, build-only, or disabled");
+        }
+        if config.matrix_jobs == 0 {
+            bail!("matrix_jobs must be positive");
         }
         if config.fuzz_seconds_per_target == 0 || config.fuzz_max_len == 0 {
             bail!("fuzz_seconds_per_target and fuzz_max_len must be positive");

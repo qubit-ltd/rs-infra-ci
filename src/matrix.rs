@@ -10,6 +10,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::thread;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -87,6 +88,7 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
         if boolean(check, "allFeatures", false)? && (!defaults || !features.is_empty()) {
             bail!("allFeatures conflicts with feature selection for {name}");
         }
+        boolean(check, "parallel", true)?;
         if let Some(dependency) = check.get("dependency") {
             let name = dependency["name"]
                 .as_str()
@@ -339,65 +341,157 @@ fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execut
         execution.target_directory().join("infra-feature-matrix")
     };
     std::fs::create_dir_all(&target).with_context(|| format!("failed to create matrix target {}", target.display()))?;
-    (|| -> Result<()> {
-        let lock = project.join("Cargo.lock");
-        let baseline = match std::fs::read(&lock) {
+    let lock = project.join("Cargo.lock");
+    let slots = if lock.is_file() {
+        config.matrix_jobs.min(checks.len())
+    } else {
+        1
+    };
+    if slots > 1 {
+        println!("feature-matrix: using up to {slots} local slots");
+    }
+    for batch in checks.chunk_by(|left, right| !serial_check(left) && !serial_check(right)) {
+        let workers = slots.min(batch.len());
+        if workers > 1 {
+            run_parallel(project, config, batch, &target, execution, workers)?;
+        } else {
+            for check in batch {
+                run_check(project, config, check, &target, execution, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Identifies checks that need exclusive access to the working tree.
+fn serial_check(check: &Value) -> bool {
+    check.get("dependency").is_some() || check["parallel"] == false
+}
+
+/// Runs a contiguous group of read-only checks with reusable target slots.
+fn run_parallel(
+    project: &Path,
+    config: &LocalConfig,
+    batch: &[Value],
+    target: &Path,
+    execution: &Execution,
+    workers: usize,
+) -> Result<()> {
+    let jobs = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let jobs = (jobs / workers).max(1).to_string();
+    let jobs = jobs.as_str();
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|slot| {
+                scope.spawn(move || {
+                    let target = target.join(format!("slot-{}", slot + 1));
+                    for check in batch.iter().skip(slot).step_by(workers) {
+                        run_check(project, config, check, &target, execution, Some(jobs))?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        let mut result = Ok(());
+        for handle in handles {
+            let slot_result = handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("matrix worker panicked")));
+            result = result.and(slot_result);
+        }
+        result
+    })
+}
+
+/// Executes one check and restores the lockfile after dependency scenarios.
+fn run_check(
+    project: &Path,
+    config: &LocalConfig,
+    check: &Value,
+    target: &Path,
+    execution: &Execution,
+    jobs: Option<&str>,
+) -> Result<()> {
+    let lock = project.join("Cargo.lock");
+    let dependency = check.get("dependency");
+    let baseline = if dependency.is_some() {
+        match std::fs::read(&lock) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
-        };
-        for check in checks {
-            let dependency = check.get("dependency");
-            let result = (|| {
-                for command in commands(project, config, &check, &target)? {
-                    if dependency.is_some()
-                        && command
-                            .args
-                            .iter()
-                            .find(|arg| !arg.starts_with('+'))
-                            .is_some_and(|arg| arg == "metadata")
-                    {
-                        let output = local::process(project, &command, execution)
-                            .output()
-                            .context("matrix dependency metadata")?;
-                        if !output.status.success() {
-                            bail!("matrix metadata failed: {}", String::from_utf8_lossy(&output.stderr));
-                        }
-                        let metadata: Value = from_slice(&output.stdout)?;
-                        let dependency = dependency.context("dependency configuration")?;
-                        let versions: BTreeSet<_> = metadata["packages"]
-                            .as_array()
-                            .context("metadata packages")?
-                            .iter()
-                            .filter(|package| package["name"] == dependency["name"])
-                            .filter_map(|package| package["version"].as_str())
-                            .collect();
-                        if versions.len() != 1
-                            || (dependency["resolution"] == "precise"
-                                && !versions.contains(dependency["version"].as_str().context("dependency version")?))
-                        {
-                            bail!("matrix dependency resolved an unexpected version: {versions:?}");
-                        }
-                    } else {
-                        local::execute(project, &command, execution)?;
-                    }
+        }
+    } else {
+        None
+    };
+    let result = (|| {
+        let name = check["name"].as_str().context("matrix check name")?;
+        if jobs.is_some() {
+            std::fs::create_dir_all(target).context("create matrix slot target")?;
+            println!("feature-matrix: {name} on {}", target.display());
+        }
+        for mut command in commands(project, config, check, target)? {
+            if let Some(jobs) = jobs {
+                let separator = command
+                    .args
+                    .iter()
+                    .position(|argument| argument == "--")
+                    .unwrap_or(command.args.len());
+                command.args.insert(separator, "--locked".into());
+                command
+                    .env
+                    .insert("CARGO_BUILD_BUILD_DIR".into(), target.to_string_lossy().into_owned());
+                if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
+                    command.env.insert("CARGO_BUILD_JOBS".into(), jobs.into());
                 }
-                Ok(())
-            })();
-            if dependency.is_some() {
-                let restored = match &baseline {
-                    Some(bytes) => std::fs::write(&lock, bytes),
-                    None => match std::fs::remove_file(&lock) {
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                        result => result,
-                    },
-                };
-                restored.with_context(|| format!("failed to restore {}; matrix result: {result:?}", lock.display()))?;
+                if std::env::var_os("RUST_TEST_THREADS").is_none() {
+                    command.env.insert("RUST_TEST_THREADS".into(), jobs.into());
+                }
             }
-            result?;
+            if let Some(dependency) = dependency
+                && command
+                    .args
+                    .iter()
+                    .find(|arg| !arg.starts_with('+'))
+                    .is_some_and(|arg| arg == "metadata")
+            {
+                let output = local::process(project, &command, execution)
+                    .output()
+                    .context("matrix dependency metadata")?;
+                if !output.status.success() {
+                    bail!("matrix metadata failed: {}", String::from_utf8_lossy(&output.stderr));
+                }
+                let metadata: Value = from_slice(&output.stdout)?;
+                let versions: BTreeSet<_> = metadata["packages"]
+                    .as_array()
+                    .context("metadata packages")?
+                    .iter()
+                    .filter(|package| package["name"] == dependency["name"])
+                    .filter_map(|package| package["version"].as_str())
+                    .collect();
+                if versions.len() != 1
+                    || (dependency["resolution"] == "precise"
+                        && !versions.contains(dependency["version"].as_str().context("dependency version")?))
+                {
+                    bail!("matrix dependency resolved an unexpected version: {versions:?}");
+                }
+            } else {
+                local::execute(project, &command, execution)?;
+            }
         }
         Ok(())
     })()
+    .with_context(|| format!("matrix check {}", check["name"]));
+    if dependency.is_some() {
+        let restored = match &baseline {
+            Some(bytes) => std::fs::write(&lock, bytes),
+            None => match std::fs::remove_file(&lock) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            },
+        };
+        restored.with_context(|| format!("failed to restore {}; matrix result: {result:?}", lock.display()))?;
+    }
+    result
 }
 
 /// Plans the project's validated feature checks as a GitHub Actions matrix.
