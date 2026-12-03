@@ -52,6 +52,8 @@ pub(crate) struct LocalConfig {
     pub matrix: String,
     /// Project-relative optional executable hook path.
     pub hook: String,
+    /// Optional project-relative executable script to run before fuzz checks.
+    pub fuzz_preflight: Option<String>,
 }
 
 impl Default for LocalConfig {
@@ -72,6 +74,7 @@ impl Default for LocalConfig {
             matrix_jobs: 2,
             matrix: ".infra/ci/cargo-matrix.json".into(),
             hook: "project-ci-check.sh".into(),
+            fuzz_preflight: None,
         }
     }
 }
@@ -126,7 +129,10 @@ impl LocalConfig {
         config.clippy_toolchain = Some(shared.clippy_toolchain);
         config.nightly_toolchain = shared.nightly_toolchain;
         config.fuzz_version = shared.fuzz_version;
-        for path in [&config.matrix, &config.hook] {
+        for path in [&config.matrix, &config.hook]
+            .into_iter()
+            .chain(config.fuzz_preflight.iter())
+        {
             if path.is_empty()
                 || Path::new(path)
                     .components()

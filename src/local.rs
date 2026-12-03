@@ -101,6 +101,53 @@ pub(crate) fn hook(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSp
     }])
 }
 
+/// Resolves the configured fuzz preflight script, requiring it to exist and be
+/// an executable regular file.
+///
+/// # Parameters
+///
+/// * `project` - The canonical project directory used to resolve the script.
+/// * `config` - The local configuration containing the optional script path.
+///
+/// # Returns
+///
+/// The script command when configured, or an empty list when omitted.
+///
+/// # Errors
+///
+/// Returns an error if the configured script is missing or is not a regular,
+/// executable file.
+fn fuzz_preflight(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSpec>> {
+    let Some(script) = &config.fuzz_preflight else {
+        return Ok(Vec::new());
+    };
+    let path = project.join(script);
+    if !path.try_exists()? {
+        bail!("fuzz preflight script does not exist: {}", path.display());
+    }
+    let metadata = path.metadata()?;
+    if !metadata.is_file() {
+        bail!("fuzz preflight script is not a regular file: {}", path.display());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            bail!("fuzz preflight script is not executable: {}", path.display());
+        }
+    }
+    let path = path.canonicalize()?;
+    #[cfg(windows)]
+    let (executable, args) = ("bash".into(), vec![path.to_string_lossy().into_owned()]);
+    #[cfg(not(windows))]
+    let (executable, args) = (path.to_string_lossy().into_owned(), Vec::new());
+    Ok(vec![CommandSpec {
+        executable,
+        args,
+        env: Default::default(),
+    }])
+}
+
 /// Expands local tasks; returns `None` for tasks implemented by infrastructure
 /// tools.
 ///
@@ -148,7 +195,15 @@ pub(crate) fn commands(project: &Path, task: Task, config: &LocalConfig) -> Resu
             rustup_toolchain(config, &["rust-src"]),
             verify_suite("address-sanitizer", config),
         ],
-        Task::Fuzz => vec![verify_fuzz(config)],
+        Task::Fuzz => {
+            let mut commands = if config.fuzz_mode == "disabled" {
+                Vec::new()
+            } else {
+                fuzz_preflight(project, config)?
+            };
+            commands.push(verify_fuzz(config));
+            commands
+        }
         Task::Loom => vec![verify_loom(config)],
         Task::StrictDoc => {
             let mut command = verify_suite("doc", config);

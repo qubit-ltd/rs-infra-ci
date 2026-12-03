@@ -57,7 +57,14 @@ hook = "project-ci-check.sh"
 fuzz_mode = "smoke"
 fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
+# 可选：在已启用的 fuzz suite 前运行项目脚本。
+# fuzz_preflight = ".infra/project-fuzz-check.sh"
 ```
+
+设置 `fuzz_preflight` 后，项目相对路径必须指向可执行的普通文件。
+`plan` 和 `check` 都会将它排在 fuzz 验证器之前，包括通过 `--only` 选择 fuzz
+时；预检失败会停止验证器。默认不设置此项；`fuzz_mode = "disabled"` 时会同时
+跳过预检和 fuzz 执行。
 
 Linux 可通过 `[local].fuzz_jobs = 2` 或
 `./.infra/bin/ci-check.sh --fuzz-jobs 2` 启用预构建并行 smoke。

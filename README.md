@@ -59,7 +59,15 @@ hook = "project-ci-check.sh"
 fuzz_mode = "smoke"
 fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
+# Optional executable project script run before an enabled fuzz suite.
+# fuzz_preflight = ".infra/project-fuzz-check.sh"
 ```
+
+When `fuzz_preflight` is set, its project-relative path must resolve to an
+executable regular file. Both `plan` and `check` place it immediately before
+the fuzz verifier, including when fuzz is selected with `--only`; a failed
+preflight stops the verifier. The setting defaults to unset, and `fuzz_mode =
+"disabled"` skips the preflight along with fuzz execution.
 
 On Linux, opt into prebuilt fuzz smoke with `[local].fuzz_jobs = 2` or
 `./.infra/bin/ci-check.sh --fuzz-jobs 2`. The verifier builds all targets once

@@ -846,7 +846,7 @@ fn test_fuzz_installs_configured_version_when_existing_version_differs() {
 
 #[test]
 fn test_disabled_fuzz_does_not_install_cargo_fuzz() {
-    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_mode = 'disabled'\n");
+    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_mode = 'disabled'\nfuzz_preflight = 'missing-preflight.sh'\n");
     script(
         &dir,
         "rs-infra-verify",
@@ -906,6 +906,8 @@ fn test_malformed_project_tool_pin_is_ignored_by_dynamic_resolution() {
 fn test_invalid_local_configuration_fails_before_any_command() {
     for config in [
         "tasks = ['verify']\n[local]\nmatrix = '../Cargo.toml'\n",
+        "tasks = ['verify']\n[local]\nfuzz_preflight = '../preflight.sh'\n",
+        "tasks = ['verify']\n[local]\nfuzz_preflight = ''\n",
         "tasks = ['verify']\n[local]\nnightly_toolchain = 'nightly'\n",
         "tasks = ['verify']\n[local]\nfuzz_mode = 'unknown'\n",
         "tasks = ['verify']\n[local]\nfuzz_seconds_per_target = 0\n",
@@ -1181,4 +1183,114 @@ fn test_fuzz_jobs_override_reaches_the_verifier() {
         .expect("CLI");
     assert!(overridden.status.success(), "{overridden:?}");
     assert_eq!(fs::read_to_string(dir.path().join("fuzz-jobs")).unwrap(), "2\n8\n");
+}
+
+#[test]
+fn test_unconfigured_fuzz_plan_keeps_the_existing_verifier_command() {
+    let dir = fixture("tasks = ['fuzz']\n");
+    let output = run(&dir, "plan");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.matches("rs-infra-verify").count(), 1, "{stdout}");
+    assert!(stdout.contains("run --suite fuzz"), "{stdout}");
+}
+
+#[test]
+fn test_fuzz_preflight_precedes_verifier_for_single_and_multiple_only_selection() {
+    let dir = fixture("tasks = ['project-hook', 'fuzz']\n[local]\nfuzz_preflight = '.infra/fuzz-preflight.sh'\n");
+    fs::create_dir_all(dir.path().join(".infra")).expect("project config directory");
+    script(
+        &dir,
+        ".infra/fuzz-preflight.sh",
+        "#!/bin/sh\nprintf 'preflight\\n' >> \"$PWD/order\"\n",
+    );
+    script(
+        &dir,
+        "project-ci-check.sh",
+        "#!/bin/sh\nprintf 'hook\\n' >> \"$PWD/order\"\n",
+    );
+    script(
+        &dir,
+        "rs-infra-verify",
+        "#!/bin/sh\nprintf 'verifier\\n' >> \"$PWD/order\"\n",
+    );
+
+    let plan = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            dir.path().to_str().expect("project"),
+            "--only=fuzz",
+            "plan",
+        ])
+        .output()
+        .expect("fuzz plan");
+    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
+    let plan_text = String::from_utf8_lossy(&plan.stdout);
+    let preflight_index = plan_text.find("fuzz-preflight.sh").expect("preflight in plan");
+    let verifier_index = plan_text.find("run --suite fuzz").expect("fuzz verifier in plan");
+    assert!(preflight_index < verifier_index, "{plan_text}");
+
+    for selection in ["--only=fuzz", "--only=project-hook,fuzz"] {
+        let _ = fs::remove_file(dir.path().join("order"));
+        let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .args(["--project", dir.path().to_str().expect("project"), selection, "check"])
+            .env(
+                "PATH",
+                format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            )
+            .env_remove("CARGO_TARGET_DIR")
+            .env_remove("RS_INFRA_BIN_DIR")
+            .output()
+            .expect("fuzz check");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let order = fs::read_to_string(dir.path().join("order")).expect("execution order");
+        let expected = if selection == "--only=fuzz" {
+            "preflight\nverifier\n"
+        } else {
+            "hook\npreflight\nverifier\n"
+        };
+        assert_eq!(order, expected, "selection {selection}");
+    }
+}
+
+#[test]
+fn test_fuzz_preflight_failure_stops_before_verifier() {
+    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_preflight = 'preflight.sh'\n");
+    script(
+        &dir,
+        "preflight.sh",
+        "#!/bin/sh\necho failed > preflight-ran\nexit 17\n",
+    );
+    script(&dir, "rs-infra-verify", "#!/bin/sh\necho ran > verifier-ran\n");
+
+    let output = run(&dir, "check");
+
+    assert!(!output.status.success());
+    assert!(dir.path().join("preflight-ran").is_file());
+    assert!(!dir.path().join("verifier-ran").exists());
+    let cargo_calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
+    assert!(!cargo_calls.contains("fuzz --version"), "{cargo_calls}");
+    assert!(!cargo_calls.contains("install cargo-fuzz"), "{cargo_calls}");
+}
+
+#[test]
+fn test_fuzz_preflight_rejects_missing_and_invalid_scripts() {
+    for (path, fixture_kind) in [
+        ("missing.sh", "missing"),
+        ("directory", "directory"),
+        ("not-executable.sh", "not-executable"),
+    ] {
+        let dir = fixture(&format!("tasks = ['fuzz']\n[local]\nfuzz_preflight = '{path}'\n"));
+        match fixture_kind {
+            "directory" => fs::create_dir(dir.path().join(path)).expect("preflight directory"),
+            "not-executable" => {
+                fs::write(dir.path().join(path), "#!/bin/sh\nexit 0\n").expect("script");
+            }
+            _ => {}
+        }
+        let output = run(&dir, "plan");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{fixture_kind}: {output:?}");
+        assert!(stderr.contains("fuzz preflight"), "{fixture_kind}: {stderr}");
+    }
 }

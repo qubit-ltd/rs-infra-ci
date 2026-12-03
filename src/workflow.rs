@@ -369,10 +369,12 @@ pub fn run_with_slot_overrides(
                 if job.task == Task::FeatureMatrix {
                     return crate::matrix::run(&project, &config, &execution);
                 }
-                if job.task == Task::Fuzz {
-                    local::ensure_fuzz(&project, &config, &execution)?;
-                }
                 for mut spec in job.commands {
+                    if job.task == Task::Fuzz && spec.executable == "rs-infra-verify" {
+                        // Run preflight commands first so a rejection prevents
+                        // cargo-fuzz probing or installation as well as verify.
+                        local::ensure_fuzz(&project, &config, &execution)?;
+                    }
                     if job.task == Task::Coverage && !enforce_thresholds {
                         spec.args.push("--ignore-thresholds".into());
                     }
