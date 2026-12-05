@@ -74,6 +74,15 @@ class AdvancedMatrixTests(unittest.TestCase):
         self.assertIn('matrix: ${{ fromJSON(needs.advanced-verification-plan.outputs.matrix) }}', job)
         self.assertNotIn('suite-config', job)
 
+    def test_independent_jobs_still_respect_disabled_verification(self):
+        workflow = WORKFLOW.read_text()
+        for name in ('verify', 'coverage', 'derive-coverage', 'advanced-verification-plan'):
+            with self.subTest(job=name):
+                job = re.search(rf'^  {name}:\n((?:^    .*\n|^\n)*)', workflow, re.M)
+                self.assertIsNotNone(job)
+                self.assertIn('fromJSON(inputs.verify-os)[0] != null', job[1])
+                self.assertNotIn('    needs: [verify]', job[1])
+
     def test_execution_concurrency_defaults_and_fuzz_scope(self):
         workflow = WORKFLOW.read_text()
         for name, default in [('feature-matrix-max-parallel', 8), ('fuzz-jobs', 4)]:
