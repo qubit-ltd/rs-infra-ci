@@ -6,7 +6,6 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
-use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
@@ -335,7 +334,8 @@ pub fn run_with_matrix_jobs(
 /// - `tasks`: Tasks in execution order.
 /// - `enforce_thresholds`: Whether to enforce coverage thresholds.
 /// - `matrix_jobs`: Positive matrix slot override, if supplied.
-/// - `fuzz_jobs`: Positive fuzz smoke slot override, if supplied.
+/// - `fuzz_jobs`: Fuzz smoke slot override, if supplied (0 selects serial
+///   execution).
 ///
 /// # Errors
 ///
@@ -345,7 +345,7 @@ pub fn run_with_slot_overrides(
     tasks: Vec<Task>,
     enforce_thresholds: bool,
     matrix_jobs: Option<NonZeroUsize>,
-    fuzz_jobs: Option<NonZeroU32>,
+    fuzz_jobs: Option<u32>,
 ) -> Result<()> {
     let project = project.canonicalize().context("invalid project directory")?;
     let mut config = LocalConfig::load(&project)?;

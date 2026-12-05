@@ -69,12 +69,12 @@ the fuzz verifier, including when fuzz is selected with `--only`; a failed
 preflight stops the verifier. The setting defaults to unset, and `fuzz_mode =
 "disabled"` skips the preflight along with fuzz execution.
 
-On Linux, opt into prebuilt fuzz smoke with `[local].fuzz_jobs = 2` or
-`./.infra/bin/ci-check.sh --fuzz-jobs 2`. The verifier builds all targets once
-and runs at most that many target binaries at once. This limit is independent
-of `--matrix-jobs`; the fuzz task runs at its existing position. An unset
-setting preserves the existing smoke path. Keep the default path for targets
-that depend on Cargo-specific runtime setup or shared writable fixtures.
+On Linux, smoke checks build all fuzz targets once and use up to four slots
+by default, limited by the CPUs available to the check. Override the limit
+with `[local].fuzz_jobs` or `./.infra/bin/ci-check.sh --fuzz-jobs N`.
+Use `0` to select serial `cargo fuzz run` for targets that depend on Cargo's
+runtime setup or shared writable fixtures. The fuzz budget for each target
+is unchanged. Other platforms continue to use serial Cargo execution.
 
 The shared `.infra/tools/defaults.toml` supplies `build_toolchain`,
 `clippy_toolchain`, `nightly_toolchain`, and `fuzz_version`. Project copies of

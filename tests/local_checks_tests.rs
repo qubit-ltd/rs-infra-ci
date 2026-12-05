@@ -1186,13 +1186,28 @@ fn test_fuzz_jobs_override_reaches_the_verifier() {
 }
 
 #[test]
-fn test_unconfigured_fuzz_plan_keeps_the_existing_verifier_command() {
-    let dir = fixture("tasks = ['fuzz']\n");
-    let output = run(&dir, "plan");
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(stdout.matches("rs-infra-verify").count(), 1, "{stdout}");
-    assert!(stdout.contains("run --suite fuzz"), "{stdout}");
+fn test_fuzz_defaults_to_bounded_linux_parallelism_and_allows_serial() {
+    let automatic_slots = if cfg!(target_os = "linux") {
+        std::thread::available_parallelism()
+            .map_or(1, |cpus| cpus.get().min(4))
+            .to_string()
+    } else {
+        String::new()
+    };
+    for (config, expected) in [
+        ("tasks = ['fuzz']\n", automatic_slots.as_str()),
+        ("tasks = ['fuzz']\n[local]\nfuzz_jobs = 0\n", ""),
+    ] {
+        let dir = fixture(config);
+        script(
+            &dir,
+            "rs-infra-verify",
+            "#!/bin/sh\nprintf '%s' \"$RS_INFRA_FUZZ_JOBS\" > \"$PWD/fuzz-jobs\"\n",
+        );
+        let output = run(&dir, "check");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(fs::read_to_string(dir.path().join("fuzz-jobs")).unwrap(), expected);
+    }
 }
 
 #[test]

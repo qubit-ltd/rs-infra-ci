@@ -287,9 +287,14 @@ fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
         ),
         ("RS_INFRA_FUZZ_MAX_LEN".into(), config.fuzz_max_len.to_string()),
     ]);
-    if let Some(jobs) = config.fuzz_jobs {
-        command.env.insert("RS_INFRA_FUZZ_JOBS".into(), jobs.to_string());
-    }
+    let jobs = config.fuzz_jobs.unwrap_or_else(|| {
+        if cfg!(target_os = "linux") {
+            std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(4) as u32)
+        } else {
+            0
+        }
+    });
+    command.env.insert("RS_INFRA_FUZZ_JOBS".into(), jobs.to_string());
     command
 }
 
@@ -380,6 +385,9 @@ pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution)
     command.current_dir(project).args(&spec.args).envs(&spec.env);
     if spec.env.contains_key("RUSTFLAGS") {
         command.env_remove("CARGO_ENCODED_RUSTFLAGS");
+    }
+    if spec.env.get("RS_INFRA_FUZZ_JOBS").is_some_and(|jobs| jobs == "0") {
+        command.env_remove("RS_INFRA_FUZZ_JOBS");
     }
     command
 }

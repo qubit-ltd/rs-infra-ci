@@ -66,11 +66,11 @@ fuzz_max_len = 4096
 时；预检失败会停止验证器。默认不设置此项；`fuzz_mode = "disabled"` 时会同时
 跳过预检和 fuzz 执行。
 
-Linux 可通过 `[local].fuzz_jobs = 2` 或
-`./.infra/bin/ci-check.sh --fuzz-jobs 2` 启用预构建并行 smoke。
-验证器一次构建全部 target，再按该槽位上限运行各二进制。此上限独立于
-`--matrix-jobs`，fuzz 任务执行顺序保持原样。省略设置时保留原有 smoke 路径，
-依赖 Cargo 特有运行环境或共享可写 fixture 的 target 可继续使用原路径。
+Linux smoke 检查一次构建全部 fuzz target，默认最多使用四个槽位，并受
+可用 CPU 数量限制。可通过 `[local].fuzz_jobs` 或
+`./.infra/bin/ci-check.sh --fuzz-jobs N` 覆盖槽位数。依赖 Cargo 运行环境或
+共享可写 fixture 的 target 可设为 `0`，继续使用串行 `cargo fuzz run`。
+每个 target 的运行时限保持原样，其他平台继续使用串行 Cargo 执行。
 
 公共的 `.infra/tools/defaults.toml` 提供 `build_toolchain`、`clippy_toolchain`、
 `nightly_toolchain` 和 `fuzz_version`。迁移期间，项目中保留相同的旧值仍可运行；
