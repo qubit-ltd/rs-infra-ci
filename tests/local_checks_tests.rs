@@ -382,7 +382,7 @@ fn test_clippy_and_coverage_cfg_are_strict_and_scoped() {
 }
 
 #[test]
-fn test_local_matrix_uses_two_slots_and_waits_before_exclusive_checks() {
+fn test_local_matrix_uses_eight_slots_and_waits_before_exclusive_checks() {
     let dir = fixture("tasks = ['feature-matrix']\n");
     fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lockfile");
     fs::write(
@@ -390,6 +390,12 @@ fn test_local_matrix_uses_two_slots_and_waits_before_exclusive_checks() {
         r#"{"version":1,"checks":[
             {"name":"first","commands":["test"],"features":["first"]},
             {"name":"second","commands":["test"],"features":["second"]},
+            {"name":"third","commands":["test"],"features":["third"]},
+            {"name":"fourth","commands":["test"],"features":["fourth"]},
+            {"name":"fifth","commands":["test"],"features":["fifth"]},
+            {"name":"sixth","commands":["test"],"features":["sixth"]},
+            {"name":"seventh","commands":["test"],"features":["seventh"]},
+            {"name":"eighth","commands":["test"],"features":["eighth"]},
             {"name":"exclusive","commands":["test"],"features":["exclusive"],"parallel":false}
         ]}"#,
     )
@@ -399,21 +405,28 @@ fn test_local_matrix_uses_two_slots_and_waits_before_exclusive_checks() {
     fake.push_str(
         r#"
 case " $* " in
-  *" --features first "*|*" --features second "*)
+  *" --features exclusive "*)
+    for name in first second third fourth fifth sixth seventh eighth; do
+      [ -f "$name.done" ] || exit 12
+    done
+    ;;
+  *" --locked "*)
     case " $* " in *" --locked "*) ;; *) exit 10;; esac
     feature=
-    for arg do case "$arg" in first|second) feature=$arg;; esac; done
+    for arg do case "$arg" in first|second|third|fourth|fifth|sixth|seventh|eighth) feature=$arg;; esac; done
     touch "$feature.started"
     count=0
-    while [ ! -f first.started ] || [ ! -f second.started ]; do
+    while :; do
+      ready=0
+      for name in first second third fourth fifth sixth seventh eighth; do
+        if [ -f "$name.started" ]; then ready=$((ready + 1)); fi
+      done
+      [ "$ready" -ne 8 ] || break
       count=$((count + 1))
       [ "$count" -lt 100 ] || exit 11
       sleep .02
     done
     touch "$feature.done"
-    ;;
-  *" --features exclusive "*)
-    [ -f first.done ] && [ -f second.done ] || exit 12
     ;;
 esac
 "#,
@@ -421,11 +434,17 @@ esac
     fs::write(cargo, fake).expect("fake Cargo commands");
     let output = run(&dir, "check");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert!(String::from_utf8_lossy(&output.stdout).contains("using up to 2 local slots"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("using up to 8 local slots"));
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     for (feature, dir_suffix) in [
         ("first", "slot-1"),
         ("second", "slot-2"),
+        ("third", "slot-3"),
+        ("fourth", "slot-4"),
+        ("fifth", "slot-5"),
+        ("sixth", "slot-6"),
+        ("seventh", "slot-7"),
+        ("eighth", "slot-8"),
         ("exclusive", "infra-feature-matrix"),
     ] {
         let call = calls
@@ -435,6 +454,91 @@ esac
         assert!(call.ends_with(dir_suffix), "{call}");
     }
     assert_eq!(fs::read_to_string(dir.path().join("Cargo.lock")).unwrap(), "baseline");
+}
+
+#[test]
+fn test_verification_defaults_to_overlapping_with_isolated_builds_and_joins_before_hook() {
+    if std::thread::available_parallelism().map_or(1, |cpus| cpus.get()) < 2 {
+        return;
+    }
+    let dir = fixture("tasks = ['miri', 'coverage', 'project-hook']\n");
+    fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lockfile");
+    script(&dir, "rustup", "#!/bin/sh\nexit 0\n");
+    for (tool, stage, peer) in [
+        ("rs-infra-verify", "miri", "coverage"),
+        ("rs-infra-coverage", "coverage", "miri"),
+    ] {
+        script(
+            &dir,
+            tool,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+printf '%s\n%s\n%s\n' "$CARGO_TARGET_DIR" "$TMPDIR" "$CARGO_BUILD_JOBS" > {stage}.started
+count=0
+while [ ! -s {peer}.started ]; do
+  count=$((count + 1))
+  [ "$count" -lt 100 ] || exit 10
+  sleep .02
+done
+touch {stage}.done
+[ "{stage}" != miri ] || [ ! -f fail-miri ]
+"#
+            ),
+        );
+    }
+    script(
+        &dir,
+        "project-ci-check.sh",
+        "#!/bin/sh\n[ -f miri.done ] && [ -f coverage.done ] && touch hook.done\n",
+    );
+    let output = run(&dir, "check");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let miri = fs::read_to_string(dir.path().join("miri.started")).unwrap();
+    let coverage = fs::read_to_string(dir.path().join("coverage.started")).unwrap();
+    for (miri_path, coverage_path) in miri.lines().zip(coverage.lines()).take(2) {
+        assert_ne!(miri_path, coverage_path);
+        assert!(!Path::new(miri_path).exists());
+        assert!(!Path::new(coverage_path).exists());
+    }
+    let budget = std::thread::available_parallelism().unwrap().get() / 2;
+    assert_eq!(miri.lines().nth(2).unwrap().parse::<usize>().unwrap(), budget);
+    assert_eq!(miri.lines().nth(2), coverage.lines().nth(2));
+
+    assert!(dir.path().join("hook.done").is_file());
+    for file in [
+        "miri.started",
+        "coverage.started",
+        "miri.done",
+        "coverage.done",
+        "hook.done",
+    ] {
+        fs::remove_file(dir.path().join(file)).unwrap();
+    }
+    fs::write(dir.path().join("fail-miri"), "").unwrap();
+    let failed = run(&dir, "check");
+    assert!(!failed.status.success());
+    assert!(dir.path().join("coverage.done").is_file());
+    assert!(!dir.path().join("hook.done").exists());
+}
+
+#[test]
+fn test_verification_stays_serial_when_disabled_or_when_lock_validation_fails() {
+    for (options, stale) in [("[local]\nparallel_verification = false\n", false), ("", true)] {
+        let dir = fixture(&format!("tasks = ['miri', 'coverage']\n{options}"));
+        fs::write(dir.path().join("Cargo.lock"), "baseline").unwrap();
+        script(&dir, "rustup", "#!/bin/sh\nexit 0\n");
+        if stale {
+            let cargo = dir.path().join("cargo");
+            let mut fake = fs::read_to_string(&cargo).unwrap();
+            fake.push_str("\nif [ \"$1\" = metadata ]; then exit 1; fi\n");
+            fs::write(cargo, fake).unwrap();
+        }
+        script(&dir, "rs-infra-verify", "#!/bin/sh\ntouch miri.done\n");
+        script(&dir, "rs-infra-coverage", "#!/bin/sh\n[ -f miri.done ]\n");
+        let output = run(&dir, "check");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    }
 }
 
 #[test]
@@ -1189,7 +1293,7 @@ fn test_fuzz_jobs_override_reaches_the_verifier() {
 fn test_fuzz_defaults_to_bounded_linux_parallelism_and_allows_serial() {
     let automatic_slots = if cfg!(target_os = "linux") {
         std::thread::available_parallelism()
-            .map_or(1, |cpus| cpus.get().min(4))
+            .map_or(1, |cpus| cpus.get().min(8))
             .to_string()
     } else {
         String::new()

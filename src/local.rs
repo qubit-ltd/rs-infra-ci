@@ -289,7 +289,7 @@ fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
     ]);
     let jobs = config.fuzz_jobs.unwrap_or_else(|| {
         if cfg!(target_os = "linux") {
-            std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(4) as u32)
+            std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(8) as u32)
         } else {
             0
         }

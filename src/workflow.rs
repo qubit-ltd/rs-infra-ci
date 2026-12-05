@@ -6,9 +6,13 @@
 //    Licensed under the Apache License, Version 2.0.
 // =============================================================================
 
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Stdio;
+use std::thread;
+use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -358,41 +362,64 @@ pub fn run_with_slot_overrides(
     let bin_dir = std::env::var_os("RS_INFRA_BIN_DIR").map(PathBuf::from);
     let jobs = configured_workflow(&project, &tasks, &config)?;
     let mut execution = Execution::new(&project)?;
+    let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let parallel = config.parallel_verification && cpus > 1 && project.join("Cargo.lock").is_file();
+    let eligible = |job: &JobSpec| matches!(job.task, Task::Miri | Task::Coverage | Task::Audit);
+    let run = |job: &JobSpec, isolation| {
+        execute_job(
+            &project,
+            job,
+            &config,
+            &execution,
+            bin_dir.as_deref(),
+            enforce_thresholds,
+            isolation,
+        )
+    };
     let result = (|| {
-        for job in jobs {
-            if job.commands.is_empty() {
-                println!("{}: not configured; skipping", job.name);
-                continue;
+        for batch in jobs.chunk_by(|left, right| parallel && eligible(left) && eligible(right)) {
+            for group in batch.chunks(cpus) {
+                if let [job] = group {
+                    run(job, None)?;
+                    continue;
+                }
+                if group.iter().any(|job| job.task == Task::Coverage) {
+                    // Coverage invokes Cargo without --locked. Confirm that it
+                    // cannot need to update the lockfile while peers read it.
+                    let metadata = local::cargo(
+                        &config,
+                        ["metadata", "--locked", "--all-features", "--format-version", "1"]
+                            .map(str::to_owned)
+                            .to_vec(),
+                    );
+                    let current_lock = local::process(&project, &metadata, &execution)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .is_ok_and(|status| status.success());
+                    if !current_lock {
+                        eprintln!("parallel verification: could not validate Cargo.lock; running this group serially");
+                        for job in group {
+                            run(job, None)?;
+                        }
+                        continue;
+                    }
+                }
+                let budget = cpus / group.len();
+                let names = group.iter().map(|job| job.name.as_str()).collect::<Vec<_>>();
+                println!("parallel verification: {} ({budget} CPU slots each)", names.join(", "));
+                thread::scope(|scope| {
+                    let workers: Vec<_> = group.iter().map(|job| scope.spawn(|| run(job, Some(budget)))).collect();
+                    let mut result = Ok(());
+                    for worker in workers {
+                        let completed = worker
+                            .join()
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("verification worker panicked")));
+                        result = result.and(completed);
+                    }
+                    result
+                })?;
             }
-            let start = std::time::Instant::now();
-            let result = (|| {
-                if job.task == Task::FeatureMatrix {
-                    return crate::matrix::run(&project, &config, &execution);
-                }
-                for mut spec in job.commands {
-                    if job.task == Task::Fuzz && spec.executable == "rs-infra-verify" {
-                        // Run preflight commands first so a rejection prevents
-                        // cargo-fuzz probing or installation as well as verify.
-                        local::ensure_fuzz(&project, &config, &execution)?;
-                    }
-                    if job.task == Task::Coverage && !enforce_thresholds {
-                        spec.args.push("--ignore-thresholds".into());
-                    }
-                    if spec.executable.starts_with("rs-infra-")
-                        && let Some(dir) = &bin_dir
-                    {
-                        spec.executable = dir.join(&spec.executable).to_string_lossy().into_owned();
-                    }
-                    if job.task == Task::Audit {
-                        local::audit(&project, &spec, &config, &execution)?;
-                    } else {
-                        local::execute(&project, &spec, &execution)?;
-                    }
-                }
-                Ok(())
-            })();
-            local::report_duration(&job.name, start, &result);
-            result?;
         }
         Ok(())
     })();
@@ -406,6 +433,99 @@ pub fn run_with_slot_overrides(
             Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}")))
         }
     }
+}
+
+/// Executes a CI job and reports its elapsed time.
+///
+/// # Parameters
+/// - `project`: Checkout containing the job inputs.
+/// - `job`: Task and its ordered commands.
+/// - `config`: Validated CI configuration.
+/// - `execution`: Invocation-wide compiler cache and target settings.
+/// - `bin_dir`: Optional resolved directory of infrastructure binaries.
+/// - `enforce_thresholds`: Whether coverage threshold gaps fail the job.
+/// - `cpu_budget`: Parallel job budget. A budget enables private output
+///   directories.
+///
+/// # Errors
+/// Returns an error if command preparation, directory setup, or execution
+/// fails.
+fn execute_job(
+    project: &Path,
+    job: &JobSpec,
+    config: &LocalConfig,
+    execution: &Execution,
+    bin_dir: Option<&Path>,
+    enforce_thresholds: bool,
+    cpu_budget: Option<usize>,
+) -> Result<()> {
+    if job.commands.is_empty() {
+        println!("{}: not configured; skipping", job.name);
+        return Ok(());
+    }
+    let start = Instant::now();
+    let result = (|| {
+        if job.task == Task::FeatureMatrix {
+            return crate::matrix::run(project, config, execution);
+        }
+        let private = cpu_budget
+            .map(|_| {
+                tempfile::Builder::new()
+                    .prefix(&job.name)
+                    .tempdir_in(execution.target_directory())
+            })
+            .transpose()
+            .with_context(|| format!("create isolated {} build directory", job.name))?;
+        let mut isolated_env = BTreeMap::new();
+        if let (Some(directory), Some(budget)) = (&private, cpu_budget) {
+            let path = directory.path();
+            let scratch = path.join("tmp");
+            let target = path.join("cargo");
+            std::fs::create_dir_all(&scratch)?;
+            std::fs::create_dir_all(&target)?;
+            let scratch = scratch.to_string_lossy();
+            isolated_env.extend([
+                ("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()),
+                (
+                    "CARGO_BUILD_BUILD_DIR".into(),
+                    target.join("build").to_string_lossy().into_owned(),
+                ),
+                ("TMPDIR".into(), scratch.to_string()),
+                ("TMP".into(), scratch.to_string()),
+                ("TEMP".into(), scratch.into_owned()),
+                ("CARGO_BUILD_JOBS".into(), budget.to_string()),
+                ("RUST_TEST_THREADS".into(), budget.to_string()),
+            ]);
+            if job.task == Task::Coverage {
+                let coverage_target = target.join("llvm-cov-target").to_string_lossy().into_owned();
+                isolated_env.insert("CARGO_LLVM_COV_TARGET_DIR".into(), coverage_target.clone());
+                isolated_env.insert("CARGO_LLVM_COV_BUILD_DIR".into(), coverage_target);
+            }
+        }
+        for mut spec in job.commands.iter().cloned() {
+            spec.env.extend(isolated_env.clone());
+            if job.task == Task::Fuzz && spec.executable == "rs-infra-verify" {
+                // Run preflight commands first so a rejection prevents cargo-fuzz installation.
+                local::ensure_fuzz(project, config, execution)?;
+            }
+            if job.task == Task::Coverage && !enforce_thresholds {
+                spec.args.push("--ignore-thresholds".into());
+            }
+            if spec.executable.starts_with("rs-infra-")
+                && let Some(dir) = bin_dir
+            {
+                spec.executable = dir.join(&spec.executable).to_string_lossy().into_owned();
+            }
+            if job.task == Task::Audit {
+                local::audit(project, &spec, config, execution)?;
+            } else {
+                local::execute(project, &spec, execution)?;
+            }
+        }
+        Ok(())
+    })();
+    local::report_duration(&job.name, start, &result);
+    result
 }
 
 #[cfg(test)]

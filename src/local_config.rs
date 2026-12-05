@@ -47,6 +47,8 @@ pub(crate) struct LocalConfig {
     pub audit_cached_fallback: bool,
     /// Maximum number of parallel local feature matrix checks.
     pub matrix_jobs: usize,
+    /// Whether adjacent Miri, coverage, and audit tasks may run concurrently.
+    pub parallel_verification: bool,
     /// Project-relative matrix configuration path.
     pub matrix: String,
     /// Project-relative optional executable hook path.
@@ -70,7 +72,8 @@ impl Default for LocalConfig {
             coverage_cfg_clippy: false,
             verify_package: true,
             audit_cached_fallback: true,
-            matrix_jobs: 2,
+            matrix_jobs: 8,
+            parallel_verification: true,
             matrix: ".infra/ci/cargo-matrix.json".into(),
             hook: "project-ci-check.sh".into(),
             fuzz_preflight: None,
