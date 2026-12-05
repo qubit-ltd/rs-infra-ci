@@ -85,7 +85,9 @@ class AdvancedMatrixTests(unittest.TestCase):
 
     def test_execution_concurrency_defaults_and_fuzz_scope(self):
         workflow = WORKFLOW.read_text()
-        for name, default in [('feature-matrix-max-parallel', 8), ('fuzz-jobs', 4)]:
+        for strategy in re.findall(r'^    strategy:\n((?:^      .*\n)+)', workflow, re.M):
+            self.assertRegex(strategy, r'(?m)^      max-parallel: (?:8|\$\{\{ inputs\.feature-matrix-max-parallel \}\})$')
+        for name, default in [('feature-matrix-max-parallel', 8), ('fuzz-jobs', 8)]:
             self.assertRegex(workflow, rf'      {name}:\n        description: [^\n]+\n'
                                        rf'        type: number\n        default: {default}\n')
         step = re.search(r'      - name: Run configured infrastructure suite\n(.*?)'

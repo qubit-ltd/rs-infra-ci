@@ -30,7 +30,7 @@ on:
       fuzz-jobs:
         description: Maximum concurrent targets in the Linux fuzz smoke suite (0 uses serial cargo fuzz run)
         type: number
-        default: 4
+        default: 8
       fuzz-max-len:
         description: Maximum fuzz input length for the infrastructure suite
         type: string
@@ -109,6 +109,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         os: ${{ fromJSON(inputs.verify-os) }}
     defaults:
@@ -522,6 +523,7 @@ jobs:
     needs: [advanced-verification-plan]
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix: ${{ fromJSON(needs.advanced-verification-plan.outputs.matrix) }}
     env:
       RS_INFRA_NIGHTLY_TOOLCHAIN: nightly-2026-06-05
@@ -601,6 +603,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         target: ${{ fromJSON(inputs.cross-targets) }}
     steps:
@@ -626,6 +629,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         os: ${{ fromJSON(inputs.feature-test-os) }}
         features: ['--no-default-features', '--all-features']
@@ -648,6 +652,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
         test: ${{ fromJSON(inputs.contract-tests) }}
     steps:
