@@ -53,7 +53,7 @@ coverage_cfg_clippy = false
 # Set false when CI must use current advisory data without a cached fallback.
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
-matrix_jobs = 2
+matrix_jobs = 8
 hook = "project-ci-check.sh"
 # Add configured suites to `tasks` when the project opts in to them.
 fuzz_mode = "smoke"
@@ -69,12 +69,21 @@ the fuzz verifier, including when fuzz is selected with `--only`; a failed
 preflight stops the verifier. The setting defaults to unset, and `fuzz_mode =
 "disabled"` skips the preflight along with fuzz execution.
 
-On Linux, smoke checks build all fuzz targets once and use up to four slots
+On Linux, smoke checks build all fuzz targets once and use up to eight slots
 by default, limited by the CPUs available to the check. Override the limit
 with `[local].fuzz_jobs` or `./.infra/bin/ci-check.sh --fuzz-jobs N`.
 Use `0` to select serial `cargo fuzz run` for targets that depend on Cargo's
 runtime setup or shared writable fixtures. The fuzz budget for each target
 is unchanged. Other platforms continue to use serial Cargo execution.
+
+Adjacent `miri`, `coverage`, and `audit` tasks run concurrently by default.
+Each active task gets a private Cargo build directory and temporary directory,
+and splits the available CPU budget for Cargo jobs and test threads. The
+tasks share the checkout. Set `[local].parallel_verification = false` if
+tests or tools write to shared fixtures or rely on sequential execution.
+A missing lockfile, a coverage lockfile check that fails, or a single
+available CPU selects serial execution. Tasks outside the group keep their
+configured order. The next task starts only after the group succeeds.
 
 The shared `.infra/tools/defaults.toml` supplies `build_toolchain`,
 `clippy_toolchain`, `nightly_toolchain`, and `fuzz_version`. Project copies of
@@ -137,10 +146,10 @@ command failure, and removes a newly generated lockfile if none existed.
 Abrupt process termination can prevent restoration. Run lockfile writers
 exclusively within the checkout.
 
-Local feature checks use two slots by default. Set `[local].matrix_jobs` in
+Local feature checks use eight slots by default. Set `[local].matrix_jobs` in
 `.infra/ci/ci.toml` or override it for one invocation with
-`./.infra/bin/ci-check.sh --matrix-jobs 4` (direct CLI:
-`rs-infra-ci --project . --matrix-jobs 4 check`). Use 1 for serial execution.
+`./.infra/bin/ci-check.sh --matrix-jobs 8` (direct CLI:
+`rs-infra-ci --project . --matrix-jobs 8 check`). Use 1 for serial execution.
 Parallel checks use `--locked` and reuse a separate target directory per slot.
 The runner splits its default Cargo and test-thread budgets across active slots.
 A check with `"parallel": false` or a dependency upgrade runs exclusively.
@@ -154,7 +163,8 @@ lets other checks finish when one fails. Projects may set
 `feature-matrix-max-parallel` to another positive limit. With
 `feature-matrix-prefetch: true`, the planning job fetches locked dependencies
 once and shares the downloaded Cargo sources with the matrix jobs through a
-workflow artifact. Missing or empty matrices create no matrix jobs; invalid
+workflow artifact. The other GitHub job matrices each run up to eight jobs at
+once. Missing or empty feature matrices create no matrix jobs; invalid
 matrices fail planning and block Pages deployment.
 
 To inspect the generated GitHub matrix or run a single check locally:
@@ -275,7 +285,7 @@ Enabled memory checks default to Ubuntu. To opt into macOS as well, set
 job's `with` inputs. This input is independent of `verify-os` and accepts only
 Ubuntu/macOS runner labels. Audit remains enabled on Ubuntu by default.
 
-Linux fuzz smoke builds all targets once and runs up to four targets at a time.
+Linux fuzz smoke builds all targets once and runs up to eight targets at a time.
 Override the limit with `fuzz-jobs` in the calling job's `with` inputs. Set it to
 `0` to use serial `cargo fuzz run`. This input applies to the smoke suite.
 

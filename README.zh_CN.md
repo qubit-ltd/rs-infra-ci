@@ -51,7 +51,7 @@ coverage_cfg_clippy = false
 # CI 必须使用最新漏洞库、不允许缓存回退时，设为 false。
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
-matrix_jobs = 2
+matrix_jobs = 8
 hook = "project-ci-check.sh"
 # 项目启用相应配置时，将高级任务加入 `tasks`。
 fuzz_mode = "smoke"
@@ -66,11 +66,17 @@ fuzz_max_len = 4096
 时；预检失败会停止验证器。默认不设置此项；`fuzz_mode = "disabled"` 时会同时
 跳过预检和 fuzz 执行。
 
-Linux smoke 检查一次构建全部 fuzz target，默认最多使用四个槽位，并受
+Linux smoke 检查一次构建全部 fuzz target，默认最多使用八个槽位，并受
 可用 CPU 数量限制。可通过 `[local].fuzz_jobs` 或
 `./.infra/bin/ci-check.sh --fuzz-jobs N` 覆盖槽位数。依赖 Cargo 运行环境或
 共享可写 fixture 的 target 可设为 `0`，继续使用串行 `cargo fuzz run`。
 每个 target 的运行时限保持原样，其他平台继续使用串行 Cargo 执行。
+
+任务表中相邻的 `miri`、`coverage` 和 `audit` 默认并行。各活动任务使用独立的
+Cargo 构建和临时目录，并分摊 Cargo 和测试线程的 CPU 预算。任务共享同一个
+checkout。如果测试或工具要写入共享 fixture，或者依赖串行顺序，可设置
+`[local].parallel_verification = false`。缺少锁文件、覆盖率组的锁文件检查失败或
+仅有一个可用 CPU 时，自动串行执行。组外任务保持配置顺序，整组成功后才执行下一项。
 
 公共的 `.infra/tools/defaults.toml` 提供 `build_toolchain`、`clippy_toolchain`、
 `nightly_toolchain` 和 `fuzz_version`。迁移期间，项目中保留相同的旧值仍可运行；
@@ -127,9 +133,9 @@ Linux smoke 检查一次构建全部 fuzz target，默认最多使用四个槽�
 原先不存在锁文件时会删除本次生成的锁文件。进程被强制终止时可能无法恢复，
 修改锁文件的命令应独占 checkout。
 
-本机 feature 矩阵默认使用两个槽位。可以在 `.infra/ci/ci.toml` 中配置
-`[local].matrix_jobs`，也可用 `./.infra/bin/ci-check.sh --matrix-jobs 4`
-覆盖单次执行（直接调用为 `rs-infra-ci --project . --matrix-jobs 4 check`）。
+本机 feature 矩阵默认使用八个槽位。可以在 `.infra/ci/ci.toml` 中配置
+`[local].matrix_jobs`，也可用 `./.infra/bin/ci-check.sh --matrix-jobs 8`
+覆盖单次执行（直接调用为 `rs-infra-ci --project . --matrix-jobs 8 check`）。
 设为 1 时串行。并行档使用 `--locked`，每个槽位复用自己的 target 目录，
 Cargo 和测试线程默认预算分摊给活动槽。包含依赖切换或 `"parallel": false`
 的档独占执行。对写入共享 checkout 路径或依赖独占测试资源的档，应显式关闭并行。
@@ -140,7 +146,8 @@ GitHub Actions job。默认最多同时运行八项，某项失败后其他项�
 `feature-matrix-enabled: false` 关闭矩阵，或通过
 `feature-matrix-max-parallel` 调整正整数并行上限。启用
 `feature-matrix-prefetch: true` 时，规划 job 只获取一次锁定的依赖，并通过
-本次工作流的 artifact 将 Cargo 下载内容交给各矩阵 job。配置缺失或为空时不创建
+本次工作流的 artifact 将 Cargo 下载内容交给各矩阵 job。GitHub 上的其他
+job 矩阵也各自最多同时运行八个 job。feature 矩阵配置缺失或为空时不创建
 矩阵 job；配置无效时规划失败，Pages 也不会部署。
 
 可以在本地查看生成的 GitHub 矩阵，或只运行其中一项：
@@ -247,7 +254,7 @@ AddressSanitizer 必须通过 `sanitizers = ["address"]` 启用。
 `memory-check-os: '["ubuntu-latest", "macos-26", "macos-26-intel"]'`。
 该输入独立于 `verify-os`，仅接受 Ubuntu/macOS runner 标签。Audit 仍默认在 Ubuntu 上启用。
 
-Linux fuzz smoke 一次构建全部目标，默认同时运行最多四个目标。可在调用任务的
+Linux fuzz smoke 一次构建全部目标，默认同时运行最多八个目标。可在调用任务的
 `with` 中通过 `fuzz-jobs` 调整上限，设为 `0` 时使用串行的 `cargo fuzz run`。
 该参数仅用于 smoke 套件。
 
