@@ -17,6 +17,7 @@ use anyhow::bail;
 
 use crate::CommandSpec;
 use crate::Task;
+use crate::cargo_runner;
 use crate::execution::Execution;
 use crate::local_config::LocalConfig;
 
@@ -379,8 +380,13 @@ pub(crate) fn ensure_fuzz(project: &Path, config: &LocalConfig, execution: &Exec
 /// # Returns
 ///
 /// A configured command that has not yet been started.
-pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution) -> Command {
-    let mut command = Command::new(&spec.executable);
+///
+/// # Errors
+///
+/// Returns an error if the configured Cargo runner cannot be resolved or
+/// installed.
+pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution) -> Result<Command> {
+    let mut command = cargo_runner::wrap(spec)?.unwrap_or_else(|| Command::new(&spec.executable));
     execution.apply(&mut command, spec);
     command.current_dir(project).args(&spec.args).envs(&spec.env);
     if spec.env.contains_key("RUSTFLAGS") {
@@ -389,7 +395,7 @@ pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution)
     if spec.env.get("RS_INFRA_FUZZ_JOBS").is_some_and(|jobs| jobs == "0") {
         command.env_remove("RS_INFRA_FUZZ_JOBS");
     }
-    command
+    Ok(command)
 }
 
 /// Executes one planned command, forwarding output and failing on any nonzero
@@ -405,7 +411,7 @@ pub(crate) fn process(project: &Path, spec: &CommandSpec, execution: &Execution)
 ///
 /// Returns an error if the process cannot start or exits unsuccessfully.
 pub(crate) fn execute(project: &Path, spec: &CommandSpec, execution: &Execution) -> Result<()> {
-    let status = process(project, spec, execution)
+    let status = process(project, spec, execution)?
         .status()
         .with_context(|| format!("failed to start {} {:?}", spec.executable, spec.args))?;
     if !status.success() {
@@ -430,7 +436,7 @@ pub(crate) fn execute(project: &Path, spec: &CommandSpec, execution: &Execution)
 /// Returns an error if the command cannot start, reports a non-retryable
 /// failure, or its cached-data retry fails.
 pub(crate) fn audit(project: &Path, spec: &CommandSpec, config: &LocalConfig, execution: &Execution) -> Result<()> {
-    let output = process(project, spec, execution)
+    let output = process(project, spec, execution)?
         .output()
         .context("failed to start cargo audit")?;
     let stdout = String::from_utf8_lossy(&output.stdout);

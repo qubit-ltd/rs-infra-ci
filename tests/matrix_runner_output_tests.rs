@@ -31,6 +31,7 @@ fn test_matrix_plan_exports_its_dynamic_runner_binary() {
     fs::write(project.path().join(".infra/tools/defaults.toml"), SHARED_DEFAULTS).expect("shared defaults");
 
     let result = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             project.path().to_str().expect("project path"),
@@ -70,6 +71,7 @@ fn test_local_matrix_accepts_a_positive_slot_override() {
 
     let run = |slots: &str| {
         Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .env("RS_INFRA_CARGO_RUN", "0")
             .args([
                 "--project",
                 project.path().to_str().unwrap(),

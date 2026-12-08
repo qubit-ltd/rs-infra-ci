@@ -203,6 +203,24 @@ Cargo home 管理和构建产物清理仍需由相应工具或工作流负责。
 本仓库的 `./ci-check.sh` 通过自身二进制和已提交的 `.infra` 配置执行，
 保留原有 all-feature 测试与严格 Clippy 门禁，无须另外安装基础设施工具。
 
+## Linux Cargo 构建槽
+
+本地 Linux CI 默认通过
+[`cargo-run`](https://github.com/qubit-ltd/rs-infra-cargo) 运行 Cargo 构建和委托给
+其他基础设施工具的任务。每个独立构建或委托任务单独申请槽位。共用并发上限的
+CI 进程使用相同的 `CARGO_RUN_POOL_DIR` 和 `CARGO_RUN_SLOTS`。
+
+```sh
+export CARGO_RUN_POOL_DIR="$HOME/.cache/cargo-run"
+export CARGO_RUN_SLOTS=24
+./.infra/bin/ci-check.sh
+```
+
+CI 优先使用 `PATH` 中的 `cargo-run`，未找到时自动安装固定版本到
+本机 rs-infra 缓存。首次安装需要联网，并行 CI 进程共享安装锁。
+GitHub Actions 和显式借用调用方构建目录的任务沿用原有执行方式。
+本地可以设置 `RS_INFRA_CARGO_RUN=0` 关闭槽位模式。
+
 ## 延伸阅读
 
 可通过命令帮助和源码测试了解实际接口。切换到 [English README](README.md)。

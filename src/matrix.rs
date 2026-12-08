@@ -488,7 +488,7 @@ fn run_check(
                     .find(|arg| !arg.starts_with('+'))
                     .is_some_and(|arg| arg == "metadata")
             {
-                let output = local::process(project, &command, execution)
+                let output = local::process(project, &command, execution)?
                     .output()
                     .context("matrix dependency metadata")?;
                 if !output.status.success() {

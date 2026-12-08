@@ -8,6 +8,7 @@
 
 //! Plans and runs project-local Rust infrastructure CI tasks.
 
+mod cargo_runner;
 mod command_spec;
 mod config;
 mod execution;

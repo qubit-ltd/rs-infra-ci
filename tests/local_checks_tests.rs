@@ -78,13 +78,16 @@ if [ -f fail ] && [ "$1" = test ]; then exit 9; fi
 /// Writes an executable fixture into its isolated project.
 fn script(dir: &TempDir, name: &str, text: &str) {
     let path = dir.path().join(name);
-    fs::write(&path, text).expect("script");
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("permissions");
+    let staged = path.with_extension("fixture-tmp");
+    fs::write(&staged, text).expect("script");
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).expect("permissions");
+    fs::rename(staged, path).expect("publish script");
 }
 
 /// Runs the real CLI with fixture executables and captures its result.
 fn run(dir: &TempDir, operation: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args(["--project", dir.path().to_str().expect("path"), operation])
         .env(
             "PATH",
@@ -101,6 +104,7 @@ fn run(dir: &TempDir, operation: &str) -> Output {
 /// Runs a matrix subcommand against the fixture with its fake Cargo executable.
 fn run_matrix(dir: &TempDir, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args(["--project", dir.path().to_str().expect("UTF-8 path"), "matrix"])
         .args(args)
         .env(
@@ -126,6 +130,7 @@ fn test_platform_plan_and_check_forward_project_directory_and_cleanup_environmen
     );
     for operation in ["plan", "check"] {
         let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .env("RS_INFRA_CARGO_RUN", "0")
             .current_dir(dir.path().parent().expect("parent directory"))
             .args([
                 "--project",
@@ -170,6 +175,7 @@ fn test_platform_plan_and_check_forward_project_directory_and_cleanup_environmen
 fn test_platform_only_requires_explicit_configuration() {
     let dir = fixture("tasks = ['project-hook']\n");
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             dir.path().to_str().expect("project"),
@@ -193,6 +199,7 @@ fn test_platform_failure_stops_subsequent_ci_tasks() {
     );
     script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch hook-ran\n");
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args(["--project", dir.path().to_str().expect("project"), "check"])
         .env("RS_INFRA_BIN_DIR", dir.path())
         .output()
@@ -319,6 +326,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
     assert!(!strict.status.success(), "the default must enforce coverage thresholds");
 
     let ignored = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             dir.path().to_str().expect("UTF-8 path"),
@@ -334,6 +342,7 @@ fn test_coverage_threshold_override_reaches_coverage_collector() {
         .expect("run CI with ignored coverage thresholds");
     assert!(ignored.status.success(), "{}", String::from_utf8_lossy(&ignored.stderr));
     let encoded = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             dir.path().to_str().expect("UTF-8 path"),
@@ -613,6 +622,7 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
         (Some("caller-sccache"), Some("cache"), "caller-sccache|1|cache"),
     ] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
+        command.env("RS_INFRA_CARGO_RUN", "0");
         command
             .args(["--project", dir.path().to_str().expect("path"), "check"])
             .env("PATH", &path)
@@ -675,6 +685,7 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
     let path = format!("{}:{}", project.display(), std::env::var("PATH").expect("PATH"));
     let run = |args: &[&str], wrapper: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
+        command.env("RS_INFRA_CARGO_RUN", "0");
         command
             .args(["--project", project.to_str().expect("project")])
             .args(args)
@@ -1101,6 +1112,7 @@ fn test_relative_project_and_selected_toolchain_are_used() {
         "tasks = ['clippy', 'audit']\n[local]\nbuild_toolchain = '1.94.0'\nclippy_toolchain = 'nightly-2026-06-05'\n",
     );
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .current_dir(dir.path().parent().expect("parent"))
         .args([
             "--project",
@@ -1216,6 +1228,7 @@ fn test_borrowed_target_is_shared_by_runner_and_matrix_and_never_cleaned() {
     let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH"));
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .env("RS_INFRA_CARGO_RUN", "0")
             .args(["--project", dir.path().to_str().expect("project")])
             .args(args)
             .env("PATH", &path)
@@ -1249,6 +1262,7 @@ fn test_borrowed_target_is_shared_by_runner_and_matrix_and_never_cleaned() {
 fn test_borrowed_target_requires_existing_absolute_directory() {
     let dir = fixture("tasks = ['clippy']\n");
     let missing = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args(["--project", dir.path().to_str().expect("project"), "check"])
         .env("RS_INFRA_REUSE_CARGO_TARGET_DIR", "1")
         .env_remove("CARGO_TARGET_DIR")
@@ -1270,6 +1284,7 @@ fn test_fuzz_jobs_override_reaches_the_verifier() {
     assert!(configured.status.success(), "{configured:?}");
 
     let overridden = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             dir.path().to_str().expect("project"),
@@ -1335,6 +1350,7 @@ fn test_fuzz_preflight_precedes_verifier_for_single_and_multiple_only_selection(
     );
 
     let plan = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
         .args([
             "--project",
             dir.path().to_str().expect("project"),
@@ -1352,6 +1368,7 @@ fn test_fuzz_preflight_precedes_verifier_for_single_and_multiple_only_selection(
     for selection in ["--only=fuzz", "--only=project-hook,fuzz"] {
         let _ = fs::remove_file(dir.path().join("order"));
         let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .env("RS_INFRA_CARGO_RUN", "0")
             .args(["--project", dir.path().to_str().expect("project"), selection, "check"])
             .env(
                 "PATH",
@@ -1412,4 +1429,124 @@ fn test_fuzz_preflight_rejects_missing_and_invalid_scripts() {
         assert!(!output.status.success(), "{fixture_kind}: {output:?}");
         assert!(stderr.contains("fuzz preflight"), "{fixture_kind}: {stderr}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_cargo_runner_installs_once_for_concurrent_local_checks() {
+    let dir = fixture("tasks = ['release-build']\n");
+    script(
+        &dir,
+        "cargo",
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+  metadata) printf '{"target_directory":"%s/target"}\n' "$PWD";;
+  install)
+    printf '%s\n' "$*" >> "$FIXTURE_ROOT/install-calls"
+    while [ "$1" != --root ]; do shift; done
+    /bin/mkdir -p "$2/bin"
+    /bin/cp "$FIXTURE_ROOT/runner-fixture" "$2/bin/cargo-run"
+    ;;
+  +*) printf '%s\n' "$*" >> "$FIXTURE_ROOT/build-calls";;
+  *) exit 1;;
+esac
+"#,
+    );
+    script(
+        &dir,
+        "runner-fixture",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --help ]; then echo "cargo-run exec -- COMMAND"; exit 0; fi
+printf '%s\n' "$*" >> "$FIXTURE_ROOT/runner-calls"
+[ "$1" = -- ]
+shift
+exec "$@"
+"#,
+    );
+    let launch = |github_actions: bool| {
+        Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+            .args(["--project", dir.path().to_str().expect("path"), "check"])
+            .env("PATH", dir.path())
+            .env("FIXTURE_ROOT", dir.path())
+            .env("RS_INFRA_CACHE_DIR", dir.path().join("cache"))
+            .env("GITHUB_ACTIONS", if github_actions { "true" } else { "false" })
+            .env_remove("RS_INFRA_CARGO_RUN")
+            .env_remove("CARGO_RUN_ACTIVE")
+            .env("RS_INFRA_SCCACHE", "0")
+            .env_remove("RS_INFRA_REUSE_CARGO_TARGET_DIR")
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("CI process")
+    };
+    let checks = [launch(false), launch(false)];
+    for child in checks {
+        let result = child.wait_with_output().expect("CI output");
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    }
+    let installer = fs::read_to_string(dir.path().join("install-calls")).expect("installation log");
+    assert_eq!(installer.lines().count(), 1, "{installer}");
+    assert!(installer.contains("--locked --git https://github.com/qubit-ltd/rs-infra-cargo.git --rev"));
+    let calls = fs::read_to_string(dir.path().join("runner-calls")).expect("runner log");
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(
+        calls
+            .lines()
+            .all(|line| line == "-- cargo +1.94.0 build --release --verbose")
+    );
+
+    fs::copy(dir.path().join("runner-fixture"), dir.path().join("cargo-run")).expect("preinstalled runner");
+    fs::remove_dir_all(dir.path().join("cache")).expect("remove fixture install cache");
+    let result = launch(false).wait_with_output().expect("CI output");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(!dir.path().join("cache").exists());
+    let github = launch(true).wait_with_output().expect("GitHub Actions output");
+    assert!(github.status.success(), "{}", String::from_utf8_lossy(&github.stderr));
+    assert!(!dir.path().join("cache").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("runner-calls"))
+            .expect("runner log")
+            .lines()
+            .count(),
+        3
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn test_cargo_runner_wraps_delegated_verification_as_one_operation() {
+    let dir = fixture("tasks = ['verify']\n");
+    script(
+        &dir,
+        "cargo-run",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --help ]; then echo "cargo-run exec -- COMMAND"; exit 0; fi
+[ "$1" = exec ] && [ "$2" = -- ]
+printf '%s\n' "$*" >> wrapped
+shift 2
+exec "$@"
+"#,
+    );
+    script(&dir, "rs-infra-verify", "#!/bin/sh\nprintf '%s\n' \"$*\" >> verified\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args(["--project", dir.path().to_str().expect("path"), "check"])
+        .env("PATH", dir.path())
+        .env("GITHUB_ACTIONS", "false")
+        .env_remove("RS_INFRA_CARGO_RUN")
+        .env_remove("RS_INFRA_REUSE_CARGO_TARGET_DIR")
+        .env_remove("CARGO_RUN_ACTIVE")
+        .env_remove("RS_INFRA_BIN_DIR")
+        .env("RS_INFRA_SCCACHE", "0")
+        .output()
+        .expect("CI output");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let wrapped = fs::read_to_string(dir.path().join("wrapped")).expect("wrapper calls");
+    let verified = fs::read_to_string(dir.path().join("verified")).expect("verification calls");
+    assert!(wrapped.lines().all(|call| call.starts_with("exec -- rs-infra-verify ")));
+    assert!(wrapped.contains("run --suite test"), "{wrapped}");
+    assert!(!wrapped.contains("lock check"), "{wrapped}");
+    assert!(verified.contains("lock check"), "{verified}");
 }

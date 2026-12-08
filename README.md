@@ -203,6 +203,26 @@ The Rust API `jobs()` returns static templates; `workflow()` expands the
 project configuration into the same commands used by `plan` and `check`.
 `CommandSpec.env` contains child-process environment overrides.
 
+## Cargo build slots on Linux
+
+Local Linux CI automatically runs Cargo builds and delegated infrastructure
+operations through
+[`cargo-run`](https://github.com/qubit-ltd/rs-infra-cargo). Each independent build or delegated operation acquires a slot. Set the same `CARGO_RUN_POOL_DIR` and `CARGO_RUN_SLOTS`
+for the CI processes that share a pool.
+
+```sh
+export CARGO_RUN_POOL_DIR="$HOME/.cache/cargo-run"
+export CARGO_RUN_SLOTS=24
+./.infra/bin/ci-check.sh
+```
+
+CI first looks for `cargo-run` on `PATH`. When it is missing, CI installs a
+pinned revision in the local rs-infra cache. The first installation needs
+network access. Concurrent CI invocations share the same installation lock.
+GitHub Actions and invocations that explicitly borrow a target directory
+use their normal execution paths. Set `RS_INFRA_CARGO_RUN=0` to disable the
+pool on local Linux.
+
 ## Capabilities and limitations
 
 The audited legacy script at revision `ac84c7b4a439f703a6dee46faec805105ab5d714`

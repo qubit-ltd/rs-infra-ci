@@ -392,7 +392,7 @@ pub fn run_with_slot_overrides(
                             .map(str::to_owned)
                             .to_vec(),
                     );
-                    let current_lock = local::process(&project, &metadata, &execution)
+                    let current_lock = local::process(&project, &metadata, &execution)?
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status()
