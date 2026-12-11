@@ -183,6 +183,7 @@ impl LocalConfig {
 /// # Returns
 ///
 /// `true` when `value` matches `nightly-YYYY-MM-DD` exactly.
+#[must_use]
 fn is_pinned_nightly(value: &str) -> bool {
     let Some(date) = value.strip_prefix("nightly-") else {
         return false;

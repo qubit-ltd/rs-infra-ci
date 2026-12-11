@@ -25,7 +25,8 @@ use crate::cli::Cli;
 use crate::command::Command;
 use crate::matrix_command::MatrixCommand;
 
-/// Parses arguments and executes the requested operation.
+/// Runs the CLI entry point, prints operation errors to standard error, and
+/// exits with status 1 when execution fails.
 fn main() {
     if let Err(error) = execute() {
         eprintln!("{error:#}");
@@ -33,7 +34,15 @@ fn main() {
     }
 }
 
-/// Parses arguments, executes the requested operation, and reports its result.
+/// Parses CLI options and dispatches plan, check, and matrix operations.
+///
+/// Matrix planning writes machine-readable JSON without a success banner;
+/// other successful operations print a summary.
+///
+/// # Errors
+///
+/// Returns configuration, workflow, matrix-planning, output I/O, or task
+/// execution errors, annotated with the selected operation.
 fn execute() -> Result<()> {
     let cli = Cli::parse();
     let operation = match &cli.command {

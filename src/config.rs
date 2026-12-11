@@ -30,9 +30,11 @@ const DEFAULT_TASKS: &[Task] = &[
 ///
 /// ```
 /// use qubit_infra_ci::Config;
+/// use qubit_infra_ci::Task;
 ///
 /// let config = Config::default();
-/// assert!(config.tasks.is_empty());
+/// let tasks = config.select(&[]).expect("default tasks");
+/// assert_eq!(tasks.first(), Some(&Task::Style));
 /// ```
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]

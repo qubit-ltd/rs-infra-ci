@@ -77,6 +77,14 @@ pub(crate) fn wrap(spec: &CommandSpec) -> Result<Option<Command>> {
 }
 
 /// Finds an executable on the caller's PATH before changing working directory.
+///
+/// # Returns
+///
+/// A compatible `cargo-run` path, or `None` when none is available on `PATH`.
+///
+/// # Errors
+///
+/// Returns an error if the current directory cannot be resolved.
 fn runner_on_path() -> Result<Option<PathBuf>> {
     let Some(path) = env::var_os("PATH") else {
         return Ok(None);
@@ -92,6 +100,10 @@ fn runner_on_path() -> Result<Option<PathBuf>> {
 /// # Parameters
 ///
 /// - `path`: Candidate executable path.
+///
+/// # Returns
+///
+/// Whether the candidate advertises the delegated `cargo-run exec` command.
 fn supports_delegated_commands(path: &Path) -> bool {
     executable(path)
         && Command::new(path).arg("--help").output().is_ok_and(|output| {
@@ -104,6 +116,10 @@ fn supports_delegated_commands(path: &Path) -> bool {
 /// # Parameters
 ///
 /// - `path`: Candidate executable path.
+///
+/// # Returns
+///
+/// Whether the path names an executable regular file.
 fn executable(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -116,6 +132,15 @@ fn executable(path: &Path) -> bool {
 }
 
 /// Installs the pinned runner under a cache lock shared by CI processes.
+///
+/// # Returns
+///
+/// The path to the pinned `cargo-run` executable, installed if necessary.
+///
+/// # Errors
+///
+/// Returns an error if the cache directory cannot be resolved or prepared,
+/// the install lock cannot be acquired, or Cargo fails to install the runner.
 fn install() -> Result<PathBuf> {
     let root = env::var_os("RS_INFRA_CACHE_DIR")
         .map(PathBuf::from)

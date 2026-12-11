@@ -136,6 +136,10 @@ impl Execution {
     }
 
     /// Returns the Cargo target directory assigned to child commands.
+    ///
+    /// # Returns
+    ///
+    /// The path Cargo uses for build artifacts during this invocation.
     pub(crate) fn target_directory(&self) -> &Path {
         &self.target_directory
     }

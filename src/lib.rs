@@ -22,6 +22,9 @@ mod tool_config;
 mod tool_spec;
 mod workflow;
 
+#[cfg(test)]
+mod tests;
+
 pub use command_spec::CommandSpec;
 pub use config::Config;
 pub use job_spec::JobSpec;

@@ -34,6 +34,7 @@ use crate::local_config::LocalConfig;
 ///
 /// A command specification with the selected toolchain prepended when
 /// applicable.
+#[must_use]
 pub(crate) fn cargo(config: &LocalConfig, args: Vec<String>) -> CommandSpec {
     let toolchain = if args.first().is_some_and(|arg| arg.starts_with('+')) {
         None
@@ -131,6 +132,7 @@ pub(crate) fn commands(project: &Path, task: Task, config: &LocalConfig) -> Resu
 /// # Returns
 ///
 /// A command specification for installing the selected toolchain components.
+#[must_use]
 fn rustup_toolchain(config: &LocalConfig, components: &[&str]) -> CommandSpec {
     let mut args = vec![
         "toolchain".into(),
@@ -159,6 +161,7 @@ fn rustup_toolchain(config: &LocalConfig, components: &[&str]) -> CommandSpec {
 /// # Returns
 ///
 /// A verifier command with the nightly selection in its child environment.
+#[must_use]
 fn verify_suite(suite: &str, config: &LocalConfig) -> CommandSpec {
     CommandSpec {
         executable: "rs-infra-verify".into(),
@@ -176,6 +179,7 @@ fn verify_suite(suite: &str, config: &LocalConfig) -> CommandSpec {
 /// # Returns
 ///
 /// A fuzz-suite command with all configured values in its child environment.
+#[must_use]
 fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
     let mut command = verify_suite("fuzz", config);
     command.env.extend([
@@ -206,6 +210,7 @@ fn verify_fuzz(config: &LocalConfig) -> CommandSpec {
 /// # Returns
 ///
 /// A Loom-suite command with `RUSTFLAGS=--cfg loom` for its child process.
+#[must_use]
 fn verify_loom(config: &LocalConfig) -> CommandSpec {
     let mut command = verify_suite("loom", config);
     command.env.insert("RUSTFLAGS".into(), "--cfg loom".into());
@@ -364,53 +369,16 @@ pub(crate) fn audit(project: &Path, spec: &CommandSpec, config: &LocalConfig, ex
 }
 
 #[cfg(test)]
-mod audit_entrypoint_tests {
-    use std::collections::BTreeMap;
-    use std::fs;
-
-    use tempfile::tempdir;
-
-    use super::audit;
-    use crate::CommandSpec;
-    use crate::execution::Execution;
-    use crate::local_config::LocalConfig;
-
-    #[test]
-    fn test_audit_accepts_successful_command() {
-        let project = tempdir().expect("project");
-        fs::write(
-            project.path().join("Cargo.toml"),
-            "[package]\nname = \"audit-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        )
-        .expect("manifest");
-        fs::create_dir(project.path().join("src")).expect("source directory");
-        fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
-        let mut execution = Execution::new(project.path()).expect("execution");
-        let command = CommandSpec {
-            executable: "/bin/sh".into(),
-            args: vec!["-c".into(), "printf 'audit passed\\n'".into()],
-            env: BTreeMap::new(),
-        };
-        audit(project.path(), &command, &LocalConfig::default(), &execution).expect("successful audit");
-        execution.cleanup().expect("cleanup");
-    }
-}
-
-#[cfg(test)]
 mod local_command_tests {
-    use std::collections::BTreeMap;
     use std::fs;
 
     use tempfile::tempdir;
 
-    use super::audit;
     use super::ensure_fuzz;
-    use super::execute;
     use super::rustup_toolchain;
     use super::verify_fuzz;
     use super::verify_loom;
     use super::verify_suite;
-    use crate::CommandSpec;
     use crate::execution::Execution;
     use crate::local_config::LocalConfig;
 
@@ -459,41 +427,5 @@ mod local_command_tests {
         let project = project();
         let execution = Execution::new(project.path()).expect("execution");
         ensure_fuzz(project.path(), &config, &execution).expect("disabled fuzz");
-    }
-
-    #[test]
-    fn test_execute_reports_failure_to_start_child() {
-        let project = project();
-        let execution = Execution::new(project.path()).expect("execution");
-        let command = CommandSpec {
-            executable: "/no/such/rs-infra-test-command".into(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        };
-        let error = execute(project.path(), &command, &execution).expect_err("missing command");
-        assert!(format!("{error:#}").contains("failed to start"));
-    }
-
-    #[test]
-    fn test_audit_reports_failure_to_start_child() {
-        let project = project();
-        let execution = Execution::new(project.path()).expect("execution");
-        let command = CommandSpec {
-            executable: "/no/such/rs-infra-audit".into(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        };
-        let error =
-            audit(project.path(), &command, &LocalConfig::default(), &execution).expect_err("missing audit command");
-        assert!(format!("{error:#}").contains("failed to start cargo audit"));
-    }
-
-    #[test]
-    fn test_load_config_reports_invalid_toml() {
-        let project = tempdir().expect("project");
-        fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
-        fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = [\n").expect("invalid config");
-        let error = crate::workflow::load_config(project.path()).expect_err("invalid TOML");
-        assert!(format!("{error:#}").contains("failed to parse"));
     }
 }
