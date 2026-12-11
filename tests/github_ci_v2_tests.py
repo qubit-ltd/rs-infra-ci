@@ -115,12 +115,13 @@ class SharedWorkflowV2Tests(unittest.TestCase):
         self.assertIn('--rev 4c3816e1bf2366be56948832060f3a51a3417311', job)
         self.assertIn('rs-infra-dependency --project "$RS_INFRA_PROJECT_ROOT" --recursive check', job)
 
-    def test_verify_job_runs_upstream_ci_and_package_commands(self):
+    def test_verify_job_runs_upstream_ci_without_duplicate_package_command(self):
         job = self.jobs['verify']
         self.assertIn('--rev "$RS_INFRA_CI_REVISION"', job)
         self.assertIn('RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}', job)
         self.assertIn('"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify', job)
-        self.assertIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package', job)
+        self.assertNotIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package', job)
+        self.assertNotIn('Run package verification', self.workflow)
         restore = job.index('Restore configured build toolchain')
         doc_test = job.index('Run documentation tests')
         self.assertLess(restore, doc_test)

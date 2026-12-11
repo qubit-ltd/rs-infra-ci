@@ -217,8 +217,6 @@ jobs:
         run: cargo test --doc --verbose
       - name: Run README dependency-version check
         run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite readme
-      - name: Run package verification
-        run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package
       - name: Install documentation toolchain
         run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rust-src
       - name: Generate strict all-features documentation
