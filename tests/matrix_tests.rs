@@ -11,10 +11,11 @@ use std::fs;
 use qubit_infra_ci::Task;
 use qubit_infra_ci::plan_github_matrix;
 use qubit_infra_ci::workflow;
+use tempfile::Builder;
 use tempfile::TempDir;
 
 fn matrix_project() -> TempDir {
-    let project = tempfile::Builder::new().tempdir_in("/tmp").expect("project");
+    let project = Builder::new().tempdir_in("/tmp").expect("project");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join("src")).expect("source directory");
@@ -57,7 +58,7 @@ fn test_os_selectors_expand_to_fixed_github_runners() {
 }
 
 #[test]
-fn test_os_selectors_are_rejected_when_empty_duplicated_or_unsupported() {
+fn test_os_selectors_must_be_nonempty_unique_supported_values() {
     let project = matrix_project();
     for selectors in ["[]", "[\"linux\",\"linux\"]", "[\"freebsd\"]", "\"linux\""] {
         fs::write(
