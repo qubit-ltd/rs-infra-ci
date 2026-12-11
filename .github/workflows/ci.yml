@@ -38,12 +38,12 @@ jobs:
             fi
             echo "SCCACHE_IGNORE_SERVER_IO_ERROR=${SCCACHE_IGNORE_SERVER_IO_ERROR-1}"
           } >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
-        with:
-          toolchain: 1.100.1
-          components: rustfmt
-      - name: Install pinned nightly components
-        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component rustfmt --component clippy
+      - name: Install nightly toolchain for formatting
+        run: ./.infra/bin/rust-toolchain.sh install --field nightly_toolchain --component rustfmt
+      - name: Install configured Clippy toolchain
+        run: ./.infra/bin/rust-toolchain.sh install --field clippy_toolchain --component clippy
+      - name: Restore configured build toolchain
+        run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rustfmt
       - name: Test advanced suite matrix planning
         run: python3 tests/advanced_matrix_tests.py
       - name: Test CI entrypoint locking

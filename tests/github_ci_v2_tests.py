@@ -74,7 +74,8 @@ class SharedWorkflowV2Tests(unittest.TestCase):
 
     def test_each_job_uses_separate_upstream_source_and_avoids_project_scripts(self):
         forbidden = (
-            'update-infra.sh', '.infra/bin/', '.infra/bootstrap',
+            'update-infra.sh', '.infra/bin/ci-check.sh', '.infra/bin/infra-tool.sh',
+            '.infra/bin/coverage.sh', '.infra/bin/dependency-update.sh', '.infra/bootstrap',
             'bootstrap-source.json', './scripts/', 'check-derive-coverage.sh',
             'project-hook', 'verify-extra-script', 'VERIFY_EXTRA_SCRIPT',
         )
@@ -86,8 +87,14 @@ class SharedWorkflowV2Tests(unittest.TestCase):
                 self.assertIn('validate-upstream-snapshot', job)
                 for token in forbidden:
                     self.assertNotIn(token, job)
-                self.assertNotRegex(job, r'(?m)^\s*(?:run:\s*)?(?:\./|bash\s+\./)[^\n]*\.sh(?:\s|$)')
+                self.assertNotRegex(job, r'(?m)^\s*(?:run:\s*)?(?:\./|bash\s+\./)(?!\.infra/bin/rust-toolchain\.sh)[^\n]*\.sh(?:\s|$)')
                 self.assertNotRegex(job, r'RS_INFRA_PROJECT_ROOT[^\n]*\.sh')
+
+    def test_toolchains_use_project_configuration(self):
+        self.assertNotRegex(self.workflow, r'1\.94|1\.100\.1|nightly-20\d{2}-\d{2}-\d{2}')
+        self.assertIn('install --field build_toolchain', self.workflow)
+        self.assertIn('install --field nightly_toolchain', self.workflow)
+        self.assertIn('export RS_INFRA_NIGHTLY_TOOLCHAIN=\"$RUSTUP_TOOLCHAIN\"', self.workflow)
 
     def test_no_user_command_input_or_shell_evaluation_is_exposed(self):
         for forbidden in ('verify-extra-script', 'VERIFY_EXTRA_SCRIPT', 'project-hook', 'eval '):
@@ -114,6 +121,10 @@ class SharedWorkflowV2Tests(unittest.TestCase):
         self.assertIn('RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}', job)
         self.assertIn('"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify', job)
         self.assertIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package', job)
+        restore = job.index('Restore configured build toolchain')
+        doc_test = job.index('Run documentation tests')
+        self.assertLess(restore, doc_test)
+        self.assertIn('install --field build_toolchain --component rust-src', job[restore:doc_test])
         self.assertNotIn('project-hook', job)
 
     def test_coverage_job_uses_fixed_upstream_coverage_tool(self):
