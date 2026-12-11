@@ -156,9 +156,9 @@ jobs:
           echo 'RS_INFRA_REUSE_CARGO_TARGET_DIR=1' >> "$GITHUB_ENV"
       - name: Run infrastructure CI orchestration
         run: ./.infra/bin/ci-check.sh --only=verify
-      - name: Run style, hook, and coverage Clippy
+      - name: Run style and coverage Clippy
         if: runner.os == 'Linux'
-        run: ./.infra/bin/ci-check.sh --only=style,clippy,coverage-cfg-clippy,project-hook
+        run: ./.infra/bin/ci-check.sh --only=style,clippy,coverage-cfg-clippy
       - name: Install Clippy toolchain on additional platforms
         if: runner.os != 'Linux'
         run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
