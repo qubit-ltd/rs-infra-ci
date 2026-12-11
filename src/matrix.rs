@@ -9,7 +9,9 @@
 //! Cargo compatibility matrices with shared artifacts and restored lockfiles.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::Component;
+use std::path::Path;
+use std::path::PathBuf;
 use std::thread;
 
 use anyhow::Context;
@@ -40,8 +42,8 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    let document: Value = from_slice(&std::fs::read(&path)?)
-        .with_context(|| format!("invalid matrix {}", path.display()))?;
+    let document: Value =
+        from_slice(&std::fs::read(&path)?).with_context(|| format!("invalid matrix {}", path.display()))?;
     validate_fields(&document, &["version", "checks"])?;
     if document["version"] != 1 {
         bail!("matrix version must be 1");
@@ -75,9 +77,7 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
                 "workspace",
             ],
         )?;
-        let name = check["name"]
-            .as_str()
-            .context("matrix check name must be a string")?;
+        let name = check["name"].as_str().context("matrix check name must be a string")?;
         if !identifier(name, true) || !names.insert(name) {
             bail!("invalid or duplicate matrix check name: {name}");
         }
@@ -145,17 +145,14 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
         if let Some(manifest_path) = check.get("manifestPath") {
             resolve_manifest(
                 project,
-                manifest_path
-                    .as_str()
-                    .context("manifestPath must be a string")?,
+                manifest_path.as_str().context("manifestPath must be a string")?,
             )?;
         }
         if let Some(dependency) = check.get("dependency") {
             if check.get("manifestPath").is_some() || !packages.is_empty() {
                 bail!("matrix dependency checks must target the project root for {name}");
             }
-            validate_fields(dependency, &["name", "resolution", "version"])
-                .context("invalid matrix dependency")?;
+            validate_fields(dependency, &["name", "resolution", "version"]).context("invalid matrix dependency")?;
             let name = dependency["name"]
                 .as_str()
                 .context("dependency name must be a string")?;
@@ -176,6 +173,11 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
 }
 
 /// Returns whether a check is enabled on the requested local OS selector.
+///
+/// # Parameters
+///
+/// * `check` - Matrix check to inspect.
+/// * `os` - Local operating system selector.
 fn check_matches_os(check: &Value, os: &str) -> bool {
     check.get("os").is_none_or(|value| {
         value
@@ -185,6 +187,10 @@ fn check_matches_os(check: &Value, os: &str) -> bool {
 }
 
 /// Maps a frozen OS selector to its fixed GitHub Actions runner label.
+///
+/// # Parameters
+///
+/// * `selector` - Supported operating system selector.
 fn github_runner(selector: &str) -> &'static str {
     match selector {
         "macos" => "macos-latest",
@@ -194,6 +200,10 @@ fn github_runner(selector: &str) -> &'static str {
 }
 
 /// Returns the current host when it has a supported matrix selector.
+///
+/// # Returns
+///
+/// The host selector, or `None` when the operating system is unsupported.
 fn local_os() -> Option<&'static str> {
     match std::env::consts::OS {
         "linux" => Some("linux"),
@@ -204,46 +214,48 @@ fn local_os() -> Option<&'static str> {
 }
 
 /// Selects checks eligible for the current local host.
+///
+/// # Parameters
+///
+/// * `project` - Project directory.
+/// * `config` - Local matrix configuration.
 fn local_checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
     let os = local_os();
     Ok(checks(project, config)?
         .into_iter()
-        .filter(|check| {
-            check.get("os").is_none() || os.is_some_and(|os| check_matches_os(check, os))
-        })
+        .filter(|check| check.get("os").is_none() || os.is_some_and(|os| check_matches_os(check, os)))
         .collect())
 }
 
 /// Rejects fields outside the versioned matrix contract.
+///
+/// # Parameters
+///
+/// * `value` - JSON value whose object keys are validated.
+/// * `allowed` - Accepted field names.
 fn validate_fields(value: &Value, allowed: &[&str]) -> Result<()> {
-    let object = value
-        .as_object()
-        .context("matrix entries must be objects")?;
-    if let Some(field) = object
-        .keys()
-        .find(|field| !allowed.contains(&field.as_str()))
-    {
+    let object = value.as_object().context("matrix entries must be objects")?;
+    if let Some(field) = object.keys().find(|field| !allowed.contains(&field.as_str())) {
         bail!("unknown matrix field: {field}");
     }
     Ok(())
 }
 
 /// Resolves an explicit manifest while keeping it inside the project checkout.
+///
+/// # Parameters
+///
+/// * `project` - Project directory that constrains the resolved path.
+/// * `manifest` - Repository-relative path to a Cargo manifest.
 fn resolve_manifest(project: &Path, manifest: &str) -> Result<PathBuf> {
     let relative = Path::new(manifest);
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-    {
+    if relative.is_absolute() || relative.components().any(|part| matches!(part, Component::ParentDir)) {
         bail!("manifestPath must be a repository-relative path");
     }
     if relative.file_name().is_none_or(|name| name != "Cargo.toml") {
         bail!("manifestPath must name Cargo.toml");
     }
-    let root = project
-        .canonicalize()
-        .context("invalid project directory")?;
+    let root = project.canonicalize().context("invalid project directory")?;
     let manifest = project
         .join(relative)
         .canonicalize()
@@ -261,13 +273,10 @@ fn resolve_manifest(project: &Path, manifest: &str) -> Result<PathBuf> {
 /// * `value` - Identifier to validate.
 /// * `dots` - Whether to allow dots and plus signs.
 fn identifier(value: &str, dots: bool) -> bool {
-    value
-        .bytes()
-        .next()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric())
-        && value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || b"_-".contains(&byte) || (dots && b".+".contains(&byte))
-        })
+    value.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte) || (dots && b".+".contains(&byte)))
 }
 
 /// Extracts a string array, rejecting null and non-string elements.
@@ -303,11 +312,7 @@ fn strings(value: &Value, key: &str) -> Result<Vec<String>> {
 fn boolean(value: &Value, key: &str, default: bool) -> Result<bool> {
     value
         .get(key)
-        .map(|value| {
-            value
-                .as_bool()
-                .with_context(|| format!("{key} must be boolean"))
-        })
+        .map(|value| value.as_bool().with_context(|| format!("{key} must be boolean")))
         .unwrap_or(Ok(default))
 }
 
@@ -330,30 +335,19 @@ fn full_clippy_enabled(project: &Path) -> Result<bool> {
 /// * `project` - Project directory for Cargo.
 /// * `config` - Local CI configuration.
 /// * `check` - Validated JSON matrix entry.
-fn commands(
-    project: &Path,
-    config: &LocalConfig,
-    check: &Value,
-    target: &Path,
-) -> Result<Vec<CommandSpec>> {
+fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) -> Result<Vec<CommandSpec>> {
     let skip_clippy = full_clippy_enabled(project)?;
     let mut result = Vec::new();
     if let Some(dependency) = check.get("dependency") {
         let mut args = vec![
             "update".into(),
             "--package".into(),
-            dependency["name"]
-                .as_str()
-                .context("dependency name")?
-                .into(),
+            dependency["name"].as_str().context("dependency name")?.into(),
         ];
         if dependency["resolution"] == "precise" {
             args.extend([
                 "--precise".into(),
-                dependency["version"]
-                    .as_str()
-                    .context("dependency version")?
-                    .into(),
+                dependency["version"].as_str().context("dependency version")?.into(),
             ]);
         }
         result.push(local::cargo(config, args));
@@ -371,9 +365,7 @@ fn commands(
     if let Some(manifest) = check.get("manifestPath").and_then(Value::as_str) {
         selection.extend([
             "--manifest-path".into(),
-            resolve_manifest(project, manifest)?
-                .to_string_lossy()
-                .into_owned(),
+            resolve_manifest(project, manifest)?.to_string_lossy().into_owned(),
         ]);
     }
     let packages = strings(check, "packages")?;
@@ -434,10 +426,9 @@ fn commands(
         result.push(spec);
     }
     for command in &mut result {
-        command.env.insert(
-            "CARGO_TARGET_DIR".into(),
-            target.to_string_lossy().into_owned(),
-        );
+        command
+            .env
+            .insert("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned());
     }
     Ok(result)
 }
@@ -536,12 +527,7 @@ pub(crate) fn run(project: &Path, config: &LocalConfig, execution: &Execution) -
 /// * `config` - Local CI configuration.
 /// * `name` - Optional name of a single check.
 /// * `execution` - Compiler cache settings for this CI invocation.
-fn run_selected(
-    project: &Path,
-    config: &LocalConfig,
-    name: Option<&str>,
-    execution: &Execution,
-) -> Result<()> {
+fn run_selected(project: &Path, config: &LocalConfig, name: Option<&str>, execution: &Execution) -> Result<()> {
     let mut checks = local_checks(project, config)?;
     if let Some(name) = name {
         let check = checks
@@ -555,8 +541,7 @@ fn run_selected(
     } else {
         execution.target_directory().join("infra-feature-matrix")
     };
-    std::fs::create_dir_all(&target)
-        .with_context(|| format!("failed to create matrix target {}", target.display()))?;
+    std::fs::create_dir_all(&target).with_context(|| format!("failed to create matrix target {}", target.display()))?;
     let lock = project.join("Cargo.lock");
     let slots = if lock.is_file() {
         config.matrix_jobs.min(checks.len())
@@ -687,10 +672,9 @@ fn run_check(
                     .position(|argument| argument == "--")
                     .unwrap_or(command.args.len());
                 command.args.insert(separator, "--locked".into());
-                command.env.insert(
-                    "CARGO_BUILD_BUILD_DIR".into(),
-                    target.to_string_lossy().into_owned(),
-                );
+                command
+                    .env
+                    .insert("CARGO_BUILD_BUILD_DIR".into(), target.to_string_lossy().into_owned());
                 if std::env::var_os("CARGO_BUILD_JOBS").is_none() {
                     command.env.insert("CARGO_BUILD_JOBS".into(), jobs.into());
                 }
@@ -709,10 +693,7 @@ fn run_check(
                     .output()
                     .context("matrix dependency metadata")?;
                 if !output.status.success() {
-                    bail!(
-                        "matrix metadata failed: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
+                    bail!("matrix metadata failed: {}", String::from_utf8_lossy(&output.stderr));
                 }
                 let metadata: Value = from_slice(&output.stdout)?;
                 let versions: BTreeSet<_> = metadata["packages"]
@@ -724,11 +705,7 @@ fn run_check(
                     .collect();
                 if versions.len() != 1
                     || (dependency["resolution"] == "precise"
-                        && !versions.contains(
-                            dependency["version"]
-                                .as_str()
-                                .context("dependency version")?,
-                        ))
+                        && !versions.contains(dependency["version"].as_str().context("dependency version")?))
                 {
                     bail!("matrix dependency resolved an unexpected version: {versions:?}");
                 }
@@ -747,12 +724,7 @@ fn run_check(
                 result => result,
             },
         };
-        restored.with_context(|| {
-            format!(
-                "failed to restore {}; matrix result: {result:?}",
-                lock.display()
-            )
-        })?;
+        restored.with_context(|| format!("failed to restore {}; matrix result: {result:?}", lock.display()))?;
     }
     result
 }
@@ -766,9 +738,7 @@ fn run_check(
 ///
 /// * `project` - Project directory containing the matrix configuration.
 pub fn plan_github_matrix(project: &Path) -> Result<Value> {
-    let project = project
-        .canonicalize()
-        .context("invalid project directory")?;
+    let project = project.canonicalize().context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     github_plan(&project, &config)
 }
@@ -784,9 +754,7 @@ pub fn plan_github_matrix(project: &Path) -> Result<Value> {
 /// * `project` - Project directory where Cargo runs.
 /// * `name` - Name of the check to run.
 pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
-    let project = project
-        .canonicalize()
-        .context("invalid project directory")?;
+    let project = project.canonicalize().context("invalid project directory")?;
     let config = LocalConfig::load(&project)?;
     let mut execution = Execution::new(&project)?;
     let start = std::time::Instant::now();
@@ -798,9 +766,9 @@ pub fn run_matrix_check(project: &Path, name: &str) -> Result<()> {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
         (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(cleanup_error)) => Err(error.context(format!(
-            "Cargo target cleanup also failed: {cleanup_error:#}"
-        ))),
+        (Err(error), Err(cleanup_error)) => {
+            Err(error.context(format!("Cargo target cleanup also failed: {cleanup_error:#}")))
+        }
     }
 }
 
@@ -835,11 +803,8 @@ mod public_entrypoint_tests {
     #[test]
     fn test_matrix_plan_accepts_constrained_explicit_manifest_and_cargo_targets() {
         let project = matrix_project();
-        let manifest = project
-            .path()
-            .join("tests/fixtures/inventory_consumer/Cargo.toml");
-        fs::create_dir_all(manifest.parent().expect("fixture directory"))
-            .expect("fixture directory");
+        let manifest = project.path().join("tests/fixtures/inventory_consumer/Cargo.toml");
+        fs::create_dir_all(manifest.parent().expect("fixture directory")).expect("fixture directory");
         fs::write(
             &manifest,
             "[package]\nname = \"inventory-consumer\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
@@ -854,22 +819,14 @@ mod public_entrypoint_tests {
         let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
         let commands = super::plan(project.path(), &config).expect("matrix plan");
         assert_eq!(commands.len(), 1);
-        assert!(commands[0].args.windows(2).any(|pair| pair
-            == [
-                "--manifest-path",
-                manifest.canonicalize().unwrap().to_str().unwrap()
-            ]));
-        for flag in [
-            "--test",
-            "inventory",
-            "--no-default-features",
-            "--release",
-            "--lib",
-        ] {
-            assert!(
-                commands[0].args.iter().any(|arg| arg == flag),
-                "missing {flag}"
-            );
+        assert!(
+            commands[0]
+                .args
+                .windows(2)
+                .any(|pair| pair == ["--manifest-path", manifest.canonicalize().unwrap().to_str().unwrap()])
+        );
+        for flag in ["--test", "inventory", "--no-default-features", "--release", "--lib"] {
+            assert!(commands[0].args.iter().any(|arg| arg == flag), "missing {flag}");
         }
         assert!(!commands[0].args.iter().any(|arg| arg == "--workspace"));
     }
@@ -878,8 +835,7 @@ mod public_entrypoint_tests {
     fn test_manifest_path_defaults_to_package_selection_without_workspace() {
         let project = matrix_project();
         let manifest = project.path().join("tests/fixture/Cargo.toml");
-        fs::create_dir_all(manifest.parent().expect("fixture directory"))
-            .expect("fixture directory");
+        fs::create_dir_all(manifest.parent().expect("fixture directory")).expect("fixture directory");
         fs::write(
             &manifest,
             "[package]\nname = \"matrix-fixture-child\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
@@ -895,29 +851,20 @@ mod public_entrypoint_tests {
         let commands = super::plan(project.path(), &config).expect("matrix plan");
 
         assert_eq!(commands.len(), 1);
-        assert!(commands[0].args.windows(2).any(|arguments| {
-            arguments
-                == [
-                    "--manifest-path",
-                    manifest.canonicalize().unwrap().to_str().unwrap(),
-                ]
-        }));
         assert!(
-            !commands[0]
-                .args
-                .iter()
-                .any(|argument| argument == "--workspace")
+            commands[0].args.windows(2).any(|arguments| {
+                arguments == ["--manifest-path", manifest.canonicalize().unwrap().to_str().unwrap()]
+            })
         );
+        assert!(!commands[0].args.iter().any(|argument| argument == "--workspace"));
     }
 
     #[test]
     fn test_manifest_path_workspace_true_selects_workspace() {
         let project = matrix_project();
         let manifest = project.path().join("tests/fixture/Cargo.toml");
-        fs::create_dir_all(manifest.parent().expect("fixture directory"))
-            .expect("fixture directory");
-        fs::write(&manifest, "[workspace]\nmembers = []\nresolver = \"3\"\n")
-            .expect("fixture manifest");
+        fs::create_dir_all(manifest.parent().expect("fixture directory")).expect("fixture directory");
+        fs::write(&manifest, "[workspace]\nmembers = []\nresolver = \"3\"\n").expect("fixture manifest");
         fs::write(
             project.path().join(".infra/ci/cargo-matrix.json"),
             r#"{"version":1,"checks":[{"name":"fixture-workspace","commands":["check"],"manifestPath":"tests/fixture/Cargo.toml","workspace":true}]}"#,
@@ -928,12 +875,7 @@ mod public_entrypoint_tests {
         let commands = super::plan(project.path(), &config).expect("matrix plan");
 
         assert_eq!(commands.len(), 1);
-        assert!(
-            commands[0]
-                .args
-                .iter()
-                .any(|argument| argument == "--workspace")
-        );
+        assert!(commands[0].args.iter().any(|argument| argument == "--workspace"));
     }
 
     #[test]
@@ -976,44 +918,23 @@ mod public_entrypoint_tests {
                 .windows(3)
                 .any(|arguments| { arguments == ["update", "--package", "rs-event-bus-redis"] })
         );
-        assert!(
-            commands[1]
-                .args
-                .iter()
-                .any(|argument| argument == "metadata")
-        );
-        assert!(
-            commands[1]
-                .args
-                .iter()
-                .any(|argument| argument == "--locked")
-        );
+        assert!(commands[1].args.iter().any(|argument| argument == "metadata"));
+        assert!(commands[1].args.iter().any(|argument| argument == "--locked"));
         assert!(
             commands[2]
                 .args
                 .windows(2)
                 .any(|arguments| arguments == ["check", "--workspace"])
         );
-        assert!(
-            commands[2]
-                .args
-                .iter()
-                .any(|argument| argument == "--locked")
-        );
-        assert!(
-            commands[2]
-                .args
-                .iter()
-                .any(|argument| argument == "--workspace")
-        );
+        assert!(commands[2].args.iter().any(|argument| argument == "--locked"));
+        assert!(commands[2].args.iter().any(|argument| argument == "--workspace"));
     }
 
     #[test]
     fn test_dependency_matrix_rejects_fixture_targets_during_validation() {
         let project = matrix_project();
         let manifest = project.path().join("tests/fixture/Cargo.toml");
-        fs::create_dir_all(manifest.parent().expect("fixture directory"))
-            .expect("fixture directory");
+        fs::create_dir_all(manifest.parent().expect("fixture directory")).expect("fixture directory");
         fs::write(
             &manifest,
             "[package]\nname = \"matrix-fixture-child\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
@@ -1059,8 +980,7 @@ mod public_entrypoint_tests {
         let result = plan_github_matrix(project.path());
         assert!(result.is_err());
         assert!(
-            format!("{:#}", result.expect_err("non-boolean switch is invalid"))
-                .contains("allFeatures must be boolean")
+            format!("{:#}", result.expect_err("non-boolean switch is invalid")).contains("allFeatures must be boolean")
         );
     }
 
@@ -1111,10 +1031,7 @@ mod public_entrypoint_tests {
 
         let result = super::run(project.path(), &config, &execution);
         assert!(result.is_err());
-        assert!(
-            format!("{:#}", result.expect_err("blocked target fails"))
-                .contains("failed to create matrix target")
-        );
+        assert!(format!("{:#}", result.expect_err("blocked target fails")).contains("failed to create matrix target"));
         execution.cleanup().expect("execution cleanup");
     }
 
@@ -1161,11 +1078,7 @@ mod public_entrypoint_tests {
             "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
         )
         .expect("shared tool defaults");
-        fs::write(
-            project.path().join(".infra/ci/ci.toml"),
-            "tasks = [\"clippy\"]\n",
-        )
-        .expect("CI task selection");
+        fs::write(project.path().join(".infra/ci/ci.toml"), "tasks = [\"clippy\"]\n").expect("CI task selection");
         fs::write(
             project.path().join("Cargo.toml"),
             "[package]\nname = \"matrix-plan-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
@@ -1216,11 +1129,7 @@ mod public_entrypoint_tests {
         fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
         let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
         let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
-        assert!(
-            super::plan(project.path(), &config)
-                .expect("empty plan")
-                .is_empty()
-        );
+        assert!(super::plan(project.path(), &config).expect("empty plan").is_empty());
         super::run(project.path(), &config, &execution).expect("empty run");
         execution.cleanup().expect("cleanup");
     }
@@ -1308,13 +1217,9 @@ mod dependency_coverage_tests {
             )
             .expect("matrix");
             let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
-            let mut execution =
-                crate::execution::Execution::new(project.path()).expect("execution");
+            let mut execution = crate::execution::Execution::new(project.path()).expect("execution");
             super::run(project.path(), &config, &execution).expect("dependency matrix");
-            assert!(
-                !project.path().join("Cargo.lock").exists(),
-                "new lockfile is restored"
-            );
+            assert!(!project.path().join("Cargo.lock").exists(), "new lockfile is restored");
             execution.cleanup().expect("cleanup");
             return;
         }
@@ -1337,9 +1242,7 @@ esac
 "#,
         )
         .expect("fake Cargo script");
-        let mut permissions = fs::metadata(&cargo)
-            .expect("fake Cargo metadata")
-            .permissions();
+        let mut permissions = fs::metadata(&cargo).expect("fake Cargo metadata").permissions();
         permissions.set_mode(0o755);
         fs::set_permissions(&cargo, permissions).expect("make fake Cargo executable");
         let path = format!("{}:/usr/bin:/bin", bin.display());
@@ -1355,10 +1258,6 @@ esac
             .env("RS_INFRA_SCCACHE", "0")
             .output()
             .expect("dependency-matrix child");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 }

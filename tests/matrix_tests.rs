@@ -14,9 +14,7 @@ use qubit_infra_ci::workflow;
 use tempfile::TempDir;
 
 fn matrix_project() -> TempDir {
-    let project = tempfile::Builder::new()
-        .tempdir_in("/tmp")
-        .expect("project");
+    let project = tempfile::Builder::new().tempdir_in("/tmp").expect("project");
     fs::create_dir_all(project.path().join(".infra/tools")).expect("tools directory");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");
     fs::create_dir_all(project.path().join("src")).expect("source directory");
@@ -40,7 +38,7 @@ fn matrix_project() -> TempDir {
 }
 
 #[test]
-fn os_selectors_expand_to_fixed_github_runners() {
+fn test_os_selectors_expand_to_fixed_github_runners() {
     let project = matrix_project();
     fs::write(
         project.path().join(".infra/ci/cargo-matrix.json"),
@@ -59,14 +57,12 @@ fn os_selectors_expand_to_fixed_github_runners() {
 }
 
 #[test]
-fn os_selectors_must_be_nonempty_unique_supported_values() {
+fn test_os_selectors_are_rejected_when_empty_duplicated_or_unsupported() {
     let project = matrix_project();
     for selectors in ["[]", "[\"linux\",\"linux\"]", "[\"freebsd\"]", "\"linux\""] {
         fs::write(
             project.path().join(".infra/ci/cargo-matrix.json"),
-            format!(
-                "{{\"version\":1,\"checks\":[{{\"name\":\"bad\",\"commands\":[\"test\"],\"os\":{selectors}}}]}}"
-            ),
+            format!("{{\"version\":1,\"checks\":[{{\"name\":\"bad\",\"commands\":[\"test\"],\"os\":{selectors}}}]}}"),
         )
         .expect("matrix");
         assert!(plan_github_matrix(project.path()).is_err(), "{selectors}");
@@ -74,7 +70,7 @@ fn os_selectors_must_be_nonempty_unique_supported_values() {
 }
 
 #[test]
-fn local_workflow_skips_matrix_rows_for_other_operating_systems() {
+fn test_local_workflow_skips_matrix_rows_for_other_operating_systems() {
     let project = matrix_project();
     let host = match std::env::consts::OS {
         "linux" => "linux",
