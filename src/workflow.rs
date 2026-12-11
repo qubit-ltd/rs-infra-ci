@@ -57,8 +57,7 @@ pub fn load_tools(project: &Path) -> Result<ToolConfig> {
 /// # Returns
 ///
 /// A static job template for each selected task. Use `workflow` to expand
-/// project-specific matrices, hook paths, optional checks, and environment
-/// values.
+/// project-specific matrices, optional checks, and environment values.
 ///
 /// # Errors
 ///
@@ -273,7 +272,7 @@ pub fn plan(project: &Path, tasks: Vec<Task>) -> Result<()> {
 /// Each command inherits the caller's standard input, output, and error
 /// streams. When `RS_INFRA_BIN_DIR` is set, task executables are resolved from
 /// that directory; otherwise they are resolved through the process `PATH`.
-/// Cargo and hooks use their own executable paths. Matrix dependency checks
+/// Cargo and infrastructure tools use their own executable paths. Matrix dependency checks
 /// temporarily update Cargo.lock and restore it on normal success or failure.
 /// Audit may retry with cached data according to the local configuration.
 ///
@@ -505,7 +504,7 @@ fn execute_job(
         for mut spec in job.commands.iter().cloned() {
             spec.env.extend(isolated_env.clone());
             if job.task == Task::Fuzz && spec.executable == "rs-infra-verify" {
-                // Run preflight commands first so a rejection prevents cargo-fuzz installation.
+                // Install the configured cargo-fuzz version before its verifier runs.
                 local::ensure_fuzz(project, config, execution)?;
             }
             if job.task == Task::Coverage && !enforce_thresholds {

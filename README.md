@@ -27,8 +27,9 @@ The project's `.infra` configuration remains the source of truth. Run `./update-
 
 ## Workflow contract
 
-For a crate that must test minimal features and run its own integration hook,
-use the same command locally and in GitHub Actions:
+For a crate that must test minimal features, put those checks in Cargo test
+targets or the Cargo feature matrix. Use the same command locally and in GitHub
+Actions:
 
 ```bash
 rs-infra-ci --project /path/to/project plan
@@ -37,16 +38,16 @@ rs-infra-ci --project /path/to/project check
 
 Without an explicit task list, checks run in this order:
 `style`, `clippy`, `coverage-cfg-clippy`, `verify`, `feature-matrix`,
-`project-hook`, `package`, `coverage`, `audit`. A failure stops subsequent tasks.
-Missing matrices/hooks and disabled coverage-configured Clippy are reported as
-skipped. An explicit list replaces the defaults; `--only` selects enabled tasks
-in the requested order.
+`package`, `coverage`, `audit`. A failure stops subsequent tasks. Missing
+matrices and disabled coverage-configured Clippy are reported as skipped. An
+explicit list replaces the defaults; `--only` selects enabled tasks in the
+requested order.
 
 Configure the consumer project's `.infra/ci/ci.toml`:
 
 ```toml
 tasks = ["style", "clippy", "coverage-cfg-clippy", "verify", "feature-matrix",
-         "project-hook", "package", "coverage", "audit"]
+         "package", "coverage", "audit"]
 
 [local]
 coverage_cfg_clippy = false
@@ -54,20 +55,15 @@ coverage_cfg_clippy = false
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
 matrix_jobs = 8
-hook = "project-ci-check.sh"
 # Add configured suites to `tasks` when the project opts in to them.
 fuzz_mode = "smoke"
 fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
-# Optional executable project script run before an enabled fuzz suite.
-# fuzz_preflight = ".infra/project-fuzz-check.sh"
 ```
 
-When `fuzz_preflight` is set, its project-relative path must resolve to an
-executable regular file. Both `plan` and `check` place it immediately before
-the fuzz verifier, including when fuzz is selected with `--only`; a failed
-preflight stops the verifier. The setting defaults to unset, and `fuzz_mode =
-"disabled"` skips the preflight along with fuzz execution.
+Project shell hooks and fuzz preflight scripts are not supported. Unknown
+`[local]` keys are rejected; move required behavior into Cargo tests, examples,
+or the constrained Cargo matrix. The `project-hook` task is rejected.
 
 On Linux, smoke checks build all fuzz targets once and use up to eight slots
 by default, limited by the CPUs available to the check. Override the limit
@@ -103,7 +99,6 @@ execution. Options come from `.infra`, not legacy `RS_CI_*` or
 | `readme` | `rs-infra-verify run --suite readme` |
 | `release-build` | `cargo build --release --verbose` using `build_toolchain` |
 | `feature-matrix` | Run feature checks in local slots, preserving command order within each check |
-| `project-hook` | Run the configured regular, executable file from the project root; absence skips, invalid files or nonzero exit fail; Windows uses Bash |
 | `miri` | Install the configured nightly Miri/rust-src components, run `miri setup`, then execute the configured Miri suite |
 | `address-sanitizer` | Install the configured nightly rust-src component, then execute the configured AddressSanitizer suite |
 | `fuzz` | Ensure the pinned cargo-fuzz version, then run the configured fuzz suite with the selected mode and smoke limits; `disabled` skips installation and execution |
@@ -229,13 +224,14 @@ The audited legacy script at revision `ac84c7b4a439f703a6dee46faec805105ab5d714`
 ran lock synchronization, formatting/Clippy (optional
 coverage cfg), style, debug/release builds, default/all-feature tests,
 conditional Miri/sanitizer/fuzz/Loom, strict docs, README version checks,
-feature matrix, project hook, package, coverage, and audit, in that order.
+feature matrix, the legacy project hook, package, coverage, and audit, in that order. Project-owned
+scripts are not part of the runner contract.
 
 This change restores real matrix execution, strict Clippy, coverage cfg,
-strict documentation, README version checks, release builds, project hooks,
-audit, and conditional advanced suite execution inside the generic orchestrator.
+strict documentation, README version checks, release builds, audit, and
+conditional advanced suite execution inside the generic orchestrator.
 Packaging remains available to existing explicit `verify` callers. The new
-default sequence puts style first and keeps matrix/hook before the explicit
+default sequence puts style first and keeps the matrix before the explicit
 package task.
 Lock validation remains read-only instead of the old automatic lock sync.
 Build/test/doc/package semantics depend on the installed `rs-infra-verify`

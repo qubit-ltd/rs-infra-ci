@@ -34,8 +34,6 @@ pub enum Task {
     CoverageCfgClippy,
     /// Executes the project's Cargo compatibility matrix.
     FeatureMatrix,
-    /// Executes an optional project-owned hook.
-    ProjectHook,
     /// Runs configured Miri tests after installing the pinned Miri toolchain.
     Miri,
     /// Runs configured AddressSanitizer checks after installing rust-src.
@@ -83,7 +81,6 @@ impl Task {
             | Self::StrictDoc
             | Self::Readme => "rs-infra-verify",
             Self::Clippy | Self::CoverageCfgClippy | Self::FeatureMatrix | Self::ReleaseBuild | Self::Audit => "cargo",
-            Self::ProjectHook => "./project-ci-check.sh",
             Self::Coverage => "rs-infra-coverage",
             Self::Pages => "rs-infra-pages",
             Self::Dependency => "rs-infra-dependency",
@@ -125,7 +122,7 @@ impl Task {
             Self::StrictDoc => &[&["run", "--suite", "doc"]],
             Self::Readme => &[&["run", "--suite", "readme"]],
             Self::ReleaseBuild => &[&["build", "--release", "--verbose"]],
-            Self::FeatureMatrix | Self::ProjectHook => &[],
+            Self::FeatureMatrix => &[],
             Self::Coverage => &[&["collect"]],
             Self::Pages => &[&["build"]],
             Self::Dependency => &[&["check"]],
@@ -147,7 +144,6 @@ impl fmt::Display for Task {
             Self::Clippy => "clippy",
             Self::CoverageCfgClippy => "coverage-cfg-clippy",
             Self::FeatureMatrix => "feature-matrix",
-            Self::ProjectHook => "project-hook",
             Self::Miri => "miri",
             Self::AddressSanitizer => "address-sanitizer",
             Self::Fuzz => "fuzz",
@@ -177,7 +173,6 @@ mod tests {
             Task::Clippy,
             Task::CoverageCfgClippy,
             Task::FeatureMatrix,
-            Task::ProjectHook,
             Task::Miri,
             Task::AddressSanitizer,
             Task::Fuzz,
@@ -196,7 +191,7 @@ mod tests {
         for task in tasks {
             assert!(!task.executable().is_empty());
             assert!(!task.to_string().is_empty());
-            if task != Task::FeatureMatrix && task != Task::ProjectHook {
+            if task != Task::FeatureMatrix {
                 assert!(!task.commands().is_empty(), "{task}");
             }
         }

@@ -61,8 +61,7 @@ pub(crate) fn wrap(spec: &CommandSpec) -> Result<Option<Command>> {
             | "rs-infra-platform"
             | "rs-infra-pages"
             | "rs-infra-dependency"
-            | "rs-infra-style"
-            | "project-ci-check.sh",
+            | "rs-infra-style",
         ) => true,
         _ => false,
     };

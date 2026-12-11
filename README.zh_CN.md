@@ -36,15 +36,15 @@ rs-infra-ci --project /path/to/project check
 ```
 
 未指定任务列表时，按以下顺序执行：`style`、`clippy`、`coverage-cfg-clippy`、
-`verify`、`feature-matrix`、`project-hook`、`package`、`coverage`、`audit`。
-任一步失败都会停止后续任务。缺少矩阵或 hook、未开启 coverage cfg Clippy 时会
-明确报告跳过。显式任务列表会替换默认列表；`--only` 按指定顺序执行已启用的任务。
+`verify`、`feature-matrix`、`package`、`coverage`、`audit`。任一步失败都会停止
+后续任务。缺少矩阵或未开启 coverage cfg Clippy 时会明确报告跳过。显式任务列表
+会替换默认列表；`--only` 按指定顺序执行已启用的任务。
 
 在使用此工具的项目中配置 `.infra/ci/ci.toml`：
 
 ```toml
 tasks = ["style", "clippy", "coverage-cfg-clippy", "verify", "feature-matrix",
-         "project-hook", "package", "coverage", "audit"]
+         "package", "coverage", "audit"]
 
 [local]
 coverage_cfg_clippy = false
@@ -52,19 +52,14 @@ coverage_cfg_clippy = false
 audit_cached_fallback = true
 matrix = ".infra/ci/cargo-matrix.json"
 matrix_jobs = 8
-hook = "project-ci-check.sh"
 # 项目启用相应配置时，将高级任务加入 `tasks`。
 fuzz_mode = "smoke"
 fuzz_seconds_per_target = 10
 fuzz_max_len = 4096
-# 可选：在已启用的 fuzz suite 前运行项目脚本。
-# fuzz_preflight = ".infra/project-fuzz-check.sh"
 ```
 
-设置 `fuzz_preflight` 后，项目相对路径必须指向可执行的普通文件。
-`plan` 和 `check` 都会将它排在 fuzz 验证器之前，包括通过 `--only` 选择 fuzz
-时；预检失败会停止验证器。默认不设置此项；`fuzz_mode = "disabled"` 时会同时
-跳过预检和 fuzz 执行。
+项目 shell hook 和 fuzz 前置脚本不受支持。未知的 `[local]` 字段会被拒绝；请将
+必要行为迁移到 Cargo 测试、示例或受限 Cargo 矩阵中。`project-hook` 任务也会被拒绝。
 
 Linux smoke 检查一次构建全部 fuzz target，默认最多使用八个槽位，并受
 可用 CPU 数量限制。可通过 `[local].fuzz_jobs` 或
@@ -94,7 +89,6 @@ checkout。如果测试或工具要写入共享 fixture，或者依赖串行顺�
 | `readme` | `rs-infra-verify run --suite readme` |
 | `release-build` | 使用 `build_toolchain` 执行 `cargo build --release --verbose` |
 | `feature-matrix` | 按本机槽位执行 feature 检查，每档内部保持命令顺序 |
-| `project-hook` | 在项目根目录运行指定的普通可执行文件；不存在则跳过，文件无效或非零退出则失败；Windows 使用 Bash |
 | `miri` | 安装指定 nightly 的 Miri/rust-src 组件，运行 `miri setup`，再执行已配置的 Miri suite |
 | `address-sanitizer` | 安装指定 nightly 的 rust-src 组件，再执行已配置的 AddressSanitizer suite |
 | `fuzz` | 确保安装固定版本 cargo-fuzz，再按配置的模式及限制运行 fuzz suite；`disabled` 会跳过安装和执行 |
@@ -174,7 +168,7 @@ package = "qubit-infra-style"
 ```
 
 工具 revision 必须是完整 Git SHA。安装使用带 `--rev` 和 `--locked` 的
-`cargo install --git`。工具调用独立的 rs-infra-* 二进制、Cargo 和项目自有 hook，
+`cargo install --git`。工具调用独立的 rs-infra-* 二进制和 Cargo，
 不加载旧 rs-ci 运行时。`RS_INFRA_BIN_DIR` 仅用于定位基础设施二进制，Cargo 从
 PATH 查找。完整默认流程需要预先安装 Cargo、Clippy、cargo-audit、所选基础设施
 工具及覆盖率工具要求的组件。本工具输出安装计划，不自动安装这些工具。
@@ -187,11 +181,12 @@ Rust API 的 `jobs()` 返回静态模板；`workflow()` 根据项目配置展开
 审核的旧脚本 revision 为 `ac84c7b4a439f703a6dee46faec805105ab5d714`，
 依次执行：锁文件同步、格式/Clippy（可选 coverage cfg）、style、
 debug/release 构建、默认/all-feature 测试、条件 Miri/sanitizer/fuzz/Loom、
-严格文档、README 版本检查、feature matrix、项目 hook、package、coverage、audit。
+严格文档、README 版本检查、feature matrix、旧项目 hook、package、coverage、audit。runner 不再
+执行项目脚本。
 
 本次补齐真实矩阵执行、严格 Clippy、coverage cfg、严格文档、README 版本检查、
-release 构建、项目 hook、audit 及条件高级 suite 编排。已有显式 `verify` 调用仍
-保留打包检查。新的默认顺序先运行 style，并将矩阵和 hook 放在独立的 package
+release 构建、audit 及条件高级 suite 编排。项目脚本不属于 runner 契约。已有显式 `verify` 调用仍
+保留打包检查。新的默认顺序先运行 style，并将矩阵放在独立的 package
 任务之前。锁文件仍只校验，不执行旧脚本的自动同步。构建、测试、普通文档和打包
 语义取决于安装的 `rs-infra-verify` revision；必须选择具备文档和实际打包验证能力
 的版本。条件 Miri、

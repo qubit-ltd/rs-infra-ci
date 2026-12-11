@@ -18,7 +18,6 @@ const DEFAULT_TASKS: &[Task] = &[
     Task::CoverageCfgClippy,
     Task::Verify,
     Task::FeatureMatrix,
-    Task::ProjectHook,
     Task::Package,
     Task::Coverage,
     Task::Dependency,

@@ -54,101 +54,6 @@ pub(crate) fn cargo(config: &LocalConfig, args: Vec<String>) -> CommandSpec {
     }
 }
 
-/// Resolves a project-owned hook, skipping absence and rejecting invalid files.
-///
-/// # Parameters
-///
-/// * `project` - The canonical project directory used to resolve the configured
-///   hook path.
-/// * `config` - The local configuration containing the hook path.
-///
-/// # Returns
-///
-/// A command list containing the hook when it exists, or an empty list when it
-/// is absent.
-///
-/// # Errors
-///
-/// Returns an error if filesystem inspection fails or the hook exists but is
-/// not a regular, executable file.
-pub(crate) fn hook(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSpec>> {
-    let path = project.join(&config.hook);
-    if !path.try_exists()? {
-        if path.is_symlink() {
-            bail!("project hook is a broken symlink: {}", path.display());
-        }
-        return Ok(Vec::new());
-    }
-    let metadata = path.metadata()?;
-    if !metadata.is_file() {
-        bail!("project hook is not a regular file: {}", path.display());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            bail!("project hook is not executable: {}", path.display());
-        }
-    }
-    let path = path.canonicalize()?;
-    #[cfg(windows)]
-    let (executable, args) = ("bash".into(), vec![path.to_string_lossy().into_owned()]);
-    #[cfg(not(windows))]
-    let (executable, args) = (path.to_string_lossy().into_owned(), Vec::new());
-    Ok(vec![CommandSpec {
-        executable,
-        args,
-        env: Default::default(),
-    }])
-}
-
-/// Resolves the configured fuzz preflight script, requiring it to exist and be
-/// an executable regular file.
-///
-/// # Parameters
-///
-/// * `project` - The canonical project directory used to resolve the script.
-/// * `config` - The local configuration containing the optional script path.
-///
-/// # Returns
-///
-/// The script command when configured, or an empty list when omitted.
-///
-/// # Errors
-///
-/// Returns an error if the configured script is missing or is not a regular,
-/// executable file.
-fn fuzz_preflight(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSpec>> {
-    let Some(script) = &config.fuzz_preflight else {
-        return Ok(Vec::new());
-    };
-    let path = project.join(script);
-    if !path.try_exists()? {
-        bail!("fuzz preflight script does not exist: {}", path.display());
-    }
-    let metadata = path.metadata()?;
-    if !metadata.is_file() {
-        bail!("fuzz preflight script is not a regular file: {}", path.display());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            bail!("fuzz preflight script is not executable: {}", path.display());
-        }
-    }
-    let path = path.canonicalize()?;
-    #[cfg(windows)]
-    let (executable, args) = ("bash".into(), vec![path.to_string_lossy().into_owned()]);
-    #[cfg(not(windows))]
-    let (executable, args) = (path.to_string_lossy().into_owned(), Vec::new());
-    Ok(vec![CommandSpec {
-        executable,
-        args,
-        env: Default::default(),
-    }])
-}
-
 /// Expands local tasks; returns `None` for tasks implemented by infrastructure
 /// tools.
 ///
@@ -182,7 +87,6 @@ pub(crate) fn commands(project: &Path, task: Task, config: &LocalConfig) -> Resu
             vec![command]
         }
         Task::Audit => vec![cargo(config, vec!["audit".into()])],
-        Task::ProjectHook => hook(project, config)?,
         Task::FeatureMatrix => crate::matrix::plan(project, config)?,
         Task::Miri => vec![
             rustup_toolchain(config, &["miri", "rust-src"]),
@@ -197,13 +101,7 @@ pub(crate) fn commands(project: &Path, task: Task, config: &LocalConfig) -> Resu
             verify_suite("address-sanitizer", config),
         ],
         Task::Fuzz => {
-            let mut commands = if config.fuzz_mode == "disabled" {
-                Vec::new()
-            } else {
-                fuzz_preflight(project, config)?
-            };
-            commands.push(verify_fuzz(config));
-            commands
+            vec![verify_fuzz(config)]
         }
         Task::Loom => vec![verify_loom(config)],
         Task::StrictDoc => {
@@ -497,12 +395,6 @@ mod audit_entrypoint_tests {
         execution.cleanup().expect("cleanup");
     }
 
-    #[test]
-    fn test_hook_omits_missing_project_hook() {
-        let project = tempdir().expect("project");
-        let config = LocalConfig::default();
-        assert!(super::hook(project.path(), &config).expect("missing hook").is_empty());
-    }
 }
 
 #[cfg(test)]

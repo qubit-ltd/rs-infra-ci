@@ -157,6 +157,13 @@ fn test_default_task_selection_includes_dependency() {
 }
 
 #[test]
+fn test_default_task_selection_excludes_project_scripts() {
+    let selected = Config::default().select(&[]).expect("default task selection");
+    let names: Vec<_> = selected.iter().map(ToString::to_string).collect();
+    assert!(!names.iter().any(|name| name == "project-hook"));
+}
+
+#[test]
 fn test_platform_configuration_plans_one_independent_tool_command() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");

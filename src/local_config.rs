@@ -51,10 +51,6 @@ pub(crate) struct LocalConfig {
     pub parallel_verification: bool,
     /// Project-relative matrix configuration path.
     pub matrix: String,
-    /// Project-relative optional executable hook path.
-    pub hook: String,
-    /// Optional project-relative executable script to run before fuzz checks.
-    pub fuzz_preflight: Option<String>,
 }
 
 impl Default for LocalConfig {
@@ -75,8 +71,6 @@ impl Default for LocalConfig {
             matrix_jobs: 8,
             parallel_verification: true,
             matrix: ".infra/ci/cargo-matrix.json".into(),
-            hook: "project-ci-check.sh".into(),
-            fuzz_preflight: None,
         }
     }
 }
@@ -107,6 +101,11 @@ impl LocalConfig {
             None
         };
         let local = document.as_ref().and_then(|value| value.get("local"));
+        for key in ["hook", "fuzz_preflight"] {
+            if local.is_some_and(|value| value.get(key).is_some()) {
+                bail!("[local].{key} is no longer supported; remove it and move required checks into Cargo tests (see README.md)");
+            }
+        }
         let mut config: Self = local
             .cloned()
             .map(toml::Value::try_into)
@@ -131,17 +130,13 @@ impl LocalConfig {
         config.clippy_toolchain = Some(shared.clippy_toolchain);
         config.nightly_toolchain = shared.nightly_toolchain;
         config.fuzz_version = shared.fuzz_version;
-        for path in [&config.matrix, &config.hook]
-            .into_iter()
-            .chain(config.fuzz_preflight.iter())
+        let path = &config.matrix;
+        if path.is_empty()
+            || Path::new(path)
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
-            if path.is_empty()
-                || Path::new(path)
-                    .components()
-                    .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-            {
-                bail!("local CI paths must be project-relative: {path}");
-            }
+            bail!("local CI paths must be project-relative: {path}");
         }
         for value in [&config.build_toolchain, &config.clippy_toolchain]
             .into_iter()

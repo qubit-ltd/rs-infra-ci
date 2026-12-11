@@ -173,7 +173,7 @@ fn test_platform_plan_and_check_forward_project_directory_and_cleanup_environmen
 
 #[test]
 fn test_platform_only_requires_explicit_configuration() {
-    let dir = fixture("tasks = ['project-hook']\n");
+    let dir = fixture("tasks = ['style']\n");
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
         .env("RS_INFRA_CARGO_RUN", "0")
         .args([
@@ -191,13 +191,13 @@ fn test_platform_only_requires_explicit_configuration() {
 
 #[test]
 fn test_platform_failure_stops_subsequent_ci_tasks() {
-    let dir = fixture("tasks = ['platform', 'project-hook']\n");
+    let dir = fixture("tasks = ['platform', 'verify']\n");
     script(
         &dir,
         "rs-infra-platform",
         "#!/bin/sh\necho platform > platform-call\nexit 7\n",
     );
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch hook-ran\n");
+    script(&dir, "rs-infra-verify", "#!/bin/sh\ntouch verify-ran\n");
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
         .env("RS_INFRA_CARGO_RUN", "0")
         .args(["--project", dir.path().to_str().expect("project"), "check"])
@@ -210,7 +210,7 @@ fn test_platform_failure_stops_subsequent_ci_tasks() {
         fs::read_to_string(dir.path().join("platform-call")).expect("platform executed"),
         "platform\n"
     );
-    assert!(!dir.path().join("hook-ran").exists());
+    assert!(!dir.path().join("verify-ran").exists());
 }
 
 #[test]
@@ -466,17 +466,14 @@ esac
 }
 
 #[test]
-fn test_verification_defaults_to_overlapping_with_isolated_builds_and_joins_before_hook() {
+fn test_verification_defaults_to_overlapping_with_isolated_builds_and_joins_before_next_task() {
     if std::thread::available_parallelism().map_or(1, |cpus| cpus.get()) < 2 {
         return;
     }
-    let dir = fixture("tasks = ['miri', 'coverage', 'project-hook']\n");
+    let dir = fixture("tasks = ['miri', 'coverage', 'verify']\n");
     fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lockfile");
     script(&dir, "rustup", "#!/bin/sh\nexit 0\n");
-    for (tool, stage, peer) in [
-        ("rs-infra-verify", "miri", "coverage"),
-        ("rs-infra-coverage", "coverage", "miri"),
-    ] {
+    for (tool, stage, peer) in [("rs-infra-coverage", "coverage", "miri")] {
         script(
             &dir,
             tool,
@@ -496,11 +493,25 @@ touch {stage}.done
             ),
         );
     }
-    script(
-        &dir,
-        "project-ci-check.sh",
-        "#!/bin/sh\n[ -f miri.done ] && [ -f coverage.done ] && touch hook.done\n",
-    );
+    script(&dir, "rs-infra-verify", r#"#!/bin/sh
+set -eu
+case "$*" in
+  *'--suite miri'*)
+    printf '%s\n%s\n%s\n' "$CARGO_TARGET_DIR" "$TMPDIR" "$CARGO_BUILD_JOBS" > miri.started
+    count=0
+    while [ ! -s coverage.started ]; do
+      count=$((count + 1))
+      [ "$count" -lt 100 ] || exit 10
+      sleep .02
+    done
+    touch miri.done
+    [ ! -f fail-miri ]
+    ;;
+  *)
+    [ -f miri.done ] && [ -f coverage.done ] && touch verify.done
+    ;;
+esac
+"#);
     let output = run(&dir, "check");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let miri = fs::read_to_string(dir.path().join("miri.started")).unwrap();
@@ -514,13 +525,13 @@ touch {stage}.done
     assert_eq!(miri.lines().nth(2).unwrap().parse::<usize>().unwrap(), budget);
     assert_eq!(miri.lines().nth(2), coverage.lines().nth(2));
 
-    assert!(dir.path().join("hook.done").is_file());
+    assert!(dir.path().join("verify.done").is_file());
     for file in [
         "miri.started",
         "coverage.started",
         "miri.done",
         "coverage.done",
-        "hook.done",
+        "verify.done",
     ] {
         fs::remove_file(dir.path().join(file)).unwrap();
     }
@@ -528,7 +539,7 @@ touch {stage}.done
     let failed = run(&dir, "check");
     assert!(!failed.status.success());
     assert!(dir.path().join("coverage.done").is_file());
-    assert!(!dir.path().join("hook.done").exists());
+    assert!(!dir.path().join("verify.done").exists());
 }
 
 #[test]
@@ -650,7 +661,7 @@ fn test_coverage_allows_incremental_with_caller_configured_wrapper() {
 
 #[test]
 fn test_ci_passes_cache_to_children_and_respects_the_requested_matrix_target() {
-    let dir = fixture("tasks = ['project-hook', 'feature-matrix', 'coverage']\n");
+    let dir = fixture("tasks = ['feature-matrix', 'release-build', 'coverage']\n");
     script(&dir, "sccache", "#!/bin/sh\necho 'sccache fixture'\n");
     script(
         &dir,
@@ -663,11 +674,6 @@ if [ "$1" = metadata ]; then
 fi
 printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >> calls
 "#,
-    );
-    script(
-        &dir,
-        "project-ci-check.sh",
-        "#!/bin/sh\nCARGO_TARGET_DIR=nested-target cargo test\n",
     );
     script(
         &dir,
@@ -710,8 +716,11 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
     run(&["matrix", "run", "--check", "minimal"], Some("caller-wrapper"));
     let calls = fs::read_to_string(project.join("calls")).expect("calls");
     let calls = calls.lines().collect::<Vec<_>>();
-    assert_eq!(calls[0], "sccache|0|nested-target");
-    for (call, wrapper, incremental) in [(&calls[1], "sccache", "0"), (&calls[2], "caller-wrapper", "")] {
+    for (call, wrapper, incremental) in [
+        (&calls[0], "sccache", "0"),
+        (&calls[1], "sccache", "0"),
+        (&calls[2], "caller-wrapper", ""),
+    ] {
         let [actual_wrapper, actual_incremental, target]: [&str; 3] = call
             .split('|')
             .collect::<Vec<_>>()
@@ -725,10 +734,12 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
             "matrix target must be absolute: {}",
             target.display()
         );
+        if call == &calls[1] {
+            assert!(target.starts_with(project.join("chosen-target")), "release target: {}", target.display());
+            continue;
+        }
         let target_root = project.join("chosen-target/rs-infra-ci");
-        let relative_target = target
-            .strip_prefix(&target_root)
-            .expect("matrix target under external target directory");
+        let relative_target = target.strip_prefix(&target_root).expect("matrix target under external target directory");
         let mut components = relative_target.components();
         assert!(
             components
@@ -820,12 +831,12 @@ fn test_empty_matrix_skips_compatibility_checks() {
 }
 
 #[test]
-fn test_dependency_matrix_restores_lock_on_failure_and_stops_hook() {
-    let dir = fixture("tasks = ['feature-matrix', 'project-hook']\n");
+fn test_dependency_matrix_restores_lock_on_failure_and_stops_next_task() {
+    let dir = fixture("tasks = ['feature-matrix', 'verify']\n");
     fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lock");
     fs::write(dir.path().join("fail"), "").expect("failure marker");
     fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"old","commands":["test"],"dependency":{"name":"dep","resolution":"precise","version":"1.2.3"}}]}"#).expect("matrix");
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch hook-ran\n");
+    script(&dir, "rs-infra-verify", "#!/bin/sh\ntouch verify-ran\n");
     let output = run(&dir, "check");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("❌ rs-infra-ci: check failed:"));
@@ -838,25 +849,7 @@ fn test_dependency_matrix_restores_lock_on_failure_and_stops_hook() {
         fs::read_to_string(dir.path().join("Cargo.lock")).expect("lock"),
         "baseline"
     );
-    assert!(!dir.path().join("hook-ran").exists());
-}
-
-#[test]
-fn test_hook_is_optional_but_must_be_executable_and_propagates_failure() {
-    let dir = fixture("tasks = ['project-hook']\n");
-    assert!(run(&dir, "check").status.success());
-    fs::write(dir.path().join("project-ci-check.sh"), "exit 0").expect("hook");
-    assert!(!run(&dir, "check").status.success());
-    script(
-        &dir,
-        "project-ci-check.sh",
-        "#!/bin/sh\nprintf '%s' \"$PWD\" > hook-root\nexit 7\n",
-    );
-    assert!(!run(&dir, "check").status.success());
-    assert_eq!(
-        fs::read_to_string(dir.path().join("hook-root")).expect("root"),
-        dir.path().to_str().expect("path")
-    );
+    assert!(!dir.path().join("verify-ran").exists());
 }
 
 #[test]
@@ -961,7 +954,7 @@ fn test_fuzz_installs_configured_version_when_existing_version_differs() {
 
 #[test]
 fn test_disabled_fuzz_does_not_install_cargo_fuzz() {
-    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_mode = 'disabled'\nfuzz_preflight = 'missing-preflight.sh'\n");
+    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_mode = 'disabled'\n");
     script(
         &dir,
         "rs-infra-verify",
@@ -1021,8 +1014,6 @@ fn test_malformed_project_tool_pin_is_ignored_by_dynamic_resolution() {
 fn test_invalid_local_configuration_fails_before_any_command() {
     for config in [
         "tasks = ['verify']\n[local]\nmatrix = '../Cargo.toml'\n",
-        "tasks = ['verify']\n[local]\nfuzz_preflight = '../preflight.sh'\n",
-        "tasks = ['verify']\n[local]\nfuzz_preflight = ''\n",
         "tasks = ['verify']\n[local]\nnightly_toolchain = 'nightly'\n",
         "tasks = ['verify']\n[local]\nfuzz_mode = 'unknown'\n",
         "tasks = ['verify']\n[local]\nfuzz_seconds_per_target = 0\n",
@@ -1148,13 +1139,12 @@ fn test_dependency_matrix_checks_resolution_and_restores_missing_lock() {
 
 #[test]
 fn test_plan_and_check_include_the_same_matrix_commands_without_plan_side_effects() {
-    let dir = fixture("tasks = ['feature-matrix', 'project-hook', 'audit']\n");
+    let dir = fixture("tasks = ['feature-matrix', 'audit']\n");
     fs::write(
         dir.path().join(".infra/ci/cargo-matrix.json"),
         r#"{"version":1,"checks":[{"name":"all","commands":["clippy"],"allFeatures":true}]}"#,
     )
     .expect("matrix");
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\necho hook >> calls\n");
     let plan = run(&dir, "plan");
     assert!(plan.status.success());
     assert!(!dir.path().join("calls").exists());
@@ -1164,12 +1154,11 @@ fn test_plan_and_check_include_the_same_matrix_commands_without_plan_side_effect
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     let lines: Vec<_> = calls.lines().collect();
     assert!(lines[0].starts_with("clippy "));
-    assert_eq!(lines[1], "hook");
-    assert!(lines[2].starts_with("audit|"));
+    assert!(lines[1].starts_with("audit|"));
 }
 
 #[test]
-fn test_default_tasks_place_matrix_and_hook_before_package_and_audit_last() {
+fn test_default_tasks_place_matrix_before_package_and_audit_last() {
     let tasks = Config::default().select(&[]).expect("default tasks");
     let names: Vec<_> = tasks.iter().map(ToString::to_string).collect();
     assert_eq!(
@@ -1180,7 +1169,6 @@ fn test_default_tasks_place_matrix_and_hook_before_package_and_audit_last() {
             "coverage-cfg-clippy",
             "verify",
             "feature-matrix",
-            "project-hook",
             "package",
             "coverage",
             "dependency",
@@ -1199,14 +1187,12 @@ fn test_dependency_named_metadata_still_runs_update() {
 }
 
 #[test]
-fn test_explicit_package_runs_once_after_hook_and_infra_receives_project() {
-    let dir = fixture("tasks = ['verify', 'project-hook', 'package']\n");
+fn test_explicit_package_runs_once_and_infra_receives_project() {
+    let dir = fixture("tasks = ['verify', 'package']\n");
     script(&dir, "rs-infra-verify", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n");
-    script(&dir, "project-ci-check.sh", "#!/bin/sh\necho hook >> calls\n");
     assert!(run(&dir, "check").status.success());
     let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
     assert_eq!(calls.matches("--suite package").count(), 1);
-    assert!(calls.find("hook").expect("hook") < calls.find("--suite package").expect("package"));
     assert!(calls.contains(&format!("--project {} lock check", dir.path().display())));
 }
 
@@ -1330,105 +1316,75 @@ fn test_fuzz_defaults_to_bounded_linux_parallelism_and_allows_serial() {
 }
 
 #[test]
-fn test_fuzz_preflight_precedes_verifier_for_single_and_multiple_only_selection() {
-    let dir = fixture("tasks = ['project-hook', 'fuzz']\n[local]\nfuzz_preflight = '.infra/fuzz-preflight.sh'\n");
-    fs::create_dir_all(dir.path().join(".infra")).expect("project config directory");
+fn test_default_check_and_fuzz_selection_never_run_project_scripts() {
+    let dir = fixture("tasks = ['fuzz']\n");
+    fs::create_dir_all(dir.path().join(".infra")).expect("infra directory");
+    script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch legacy-hook-ran\n");
     script(
         &dir,
-        ".infra/fuzz-preflight.sh",
-        "#!/bin/sh\nprintf 'preflight\\n' >> \"$PWD/order\"\n",
+        ".infra/project-ci-check.local.sh",
+        "#!/bin/sh\ntouch managed-hook-ran\n",
     );
     script(
         &dir,
-        "project-ci-check.sh",
-        "#!/bin/sh\nprintf 'hook\\n' >> \"$PWD/order\"\n",
+        ".infra/project-fuzz-check.sh",
+        "#!/bin/sh\ntouch fuzz-preflight-ran\n",
     );
-    script(
-        &dir,
-        "rs-infra-verify",
-        "#!/bin/sh\nprintf 'verifier\\n' >> \"$PWD/order\"\n",
-    );
+    script(&dir, "rs-infra-verify", "#!/bin/sh\necho verifier-ran > verifier-ran\n");
 
-    let plan = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
-        .env("RS_INFRA_CARGO_RUN", "0")
-        .args([
-            "--project",
-            dir.path().to_str().expect("project"),
-            "--only=fuzz",
-            "plan",
-        ])
-        .output()
-        .expect("fuzz plan");
-    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stderr));
-    let plan_text = String::from_utf8_lossy(&plan.stdout);
-    let preflight_index = plan_text.find("fuzz-preflight.sh").expect("preflight in plan");
-    let verifier_index = plan_text.find("run --suite fuzz").expect("fuzz verifier in plan");
-    assert!(preflight_index < verifier_index, "{plan_text}");
-
-    for selection in ["--only=fuzz", "--only=project-hook,fuzz"] {
-        let _ = fs::remove_file(dir.path().join("order"));
-        let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+    for selection in [None, Some("--only=fuzz")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"));
+        command
             .env("RS_INFRA_CARGO_RUN", "0")
-            .args(["--project", dir.path().to_str().expect("project"), selection, "check"])
-            .env(
-                "PATH",
-                format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
-            )
+            .args(["--project", dir.path().to_str().expect("project")]);
+        if let Some(selection) = selection {
+            command.arg(selection);
+        }
+        let output = command
+            .arg("check")
+            .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("RS_INFRA_BIN_DIR")
             .output()
-            .expect("fuzz check");
+            .expect("CI check");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let order = fs::read_to_string(dir.path().join("order")).expect("execution order");
-        let expected = if selection == "--only=fuzz" {
-            "preflight\nverifier\n"
-        } else {
-            "hook\npreflight\nverifier\n"
-        };
-        assert_eq!(order, expected, "selection {selection}");
-    }
-}
-
-#[test]
-fn test_fuzz_preflight_failure_stops_before_verifier() {
-    let dir = fixture("tasks = ['fuzz']\n[local]\nfuzz_preflight = 'preflight.sh'\n");
-    script(
-        &dir,
-        "preflight.sh",
-        "#!/bin/sh\necho failed > preflight-ran\nexit 17\n",
-    );
-    script(&dir, "rs-infra-verify", "#!/bin/sh\necho ran > verifier-ran\n");
-
-    let output = run(&dir, "check");
-
-    assert!(!output.status.success());
-    assert!(dir.path().join("preflight-ran").is_file());
-    assert!(!dir.path().join("verifier-ran").exists());
-    let cargo_calls = fs::read_to_string(dir.path().join("calls")).unwrap_or_default();
-    assert!(!cargo_calls.contains("fuzz --version"), "{cargo_calls}");
-    assert!(!cargo_calls.contains("install cargo-fuzz"), "{cargo_calls}");
-}
-
-#[test]
-fn test_fuzz_preflight_rejects_missing_and_invalid_scripts() {
-    for (path, fixture_kind) in [
-        ("missing.sh", "missing"),
-        ("directory", "directory"),
-        ("not-executable.sh", "not-executable"),
-    ] {
-        let dir = fixture(&format!("tasks = ['fuzz']\n[local]\nfuzz_preflight = '{path}'\n"));
-        match fixture_kind {
-            "directory" => fs::create_dir(dir.path().join(path)).expect("preflight directory"),
-            "not-executable" => {
-                fs::write(dir.path().join(path), "#!/bin/sh\nexit 0\n").expect("script");
-            }
-            _ => {}
+        assert!(dir.path().join("verifier-ran").is_file(), "fixed fuzz verifier did not run");
+        for sentinel in ["legacy-hook-ran", "managed-hook-ran", "fuzz-preflight-ran"] {
+            assert!(!dir.path().join(sentinel).exists(), "executed {sentinel}");
         }
-        let output = run(&dir, "plan");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "{fixture_kind}: {output:?}");
-        assert!(stderr.contains("fuzz preflight"), "{fixture_kind}: {stderr}");
+        let _ = fs::remove_file(dir.path().join("verifier-ran"));
     }
+}
+
+#[test]
+fn test_legacy_local_script_fields_are_rejected_with_migration_guidance() {
+    for field in ["hook = 'project-ci-check.sh'", "fuzz_preflight = '.infra/project-fuzz-check.sh'"] {
+        let dir = fixture(&format!("tasks = ['verify']\n[local]\n{field}\n"));
+        script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch legacy-hook-ran\n");
+        let output = run(&dir, "check");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains("no longer supported"), "{stderr}");
+        assert!(stderr.contains("README.md"), "{stderr}");
+        assert!(!dir.path().join("legacy-hook-ran").exists());
+        assert!(!dir.path().join("calls").exists());
+    }
+}
+
+#[test]
+fn test_project_hook_task_is_rejected_by_config_and_cli() {
+    let dir = fixture("tasks = ['project-hook']\n");
+    let output = run(&dir, "plan");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("project-hook"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .env("RS_INFRA_CARGO_RUN", "0")
+        .args(["--project", dir.path().to_str().expect("project"), "--only=project-hook", "check"])
+        .output()
+        .expect("legacy task selection");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("project-hook"));
 }
 
 #[cfg(target_os = "linux")]
