@@ -494,7 +494,10 @@ touch {stage}.done
             ),
         );
     }
-    script(&dir, "rs-infra-verify", r#"#!/bin/sh
+    script(
+        &dir,
+        "rs-infra-verify",
+        r#"#!/bin/sh
 set -eu
 case "$*" in
   *'--suite miri'*)
@@ -512,7 +515,8 @@ case "$*" in
     [ -f miri.done ] && [ -f coverage.done ] && touch verify.done
     ;;
 esac
-"#);
+"#,
+    );
     let output = run(&dir, "check");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let miri = fs::read_to_string(dir.path().join("miri.started")).unwrap();
@@ -736,11 +740,17 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
             target.display()
         );
         if call == &calls[1] {
-            assert!(target.starts_with(project.join("chosen-target")), "release target: {}", target.display());
+            assert!(
+                target.starts_with(project.join("chosen-target")),
+                "release target: {}",
+                target.display()
+            );
             continue;
         }
         let target_root = project.join("chosen-target/rs-infra-ci");
-        let relative_target = target.strip_prefix(&target_root).expect("matrix target under external target directory");
+        let relative_target = target
+            .strip_prefix(&target_root)
+            .expect("matrix target under external target directory");
         let mut components = relative_target.components();
         assert!(
             components
@@ -1343,13 +1353,19 @@ fn test_default_check_and_fuzz_selection_never_run_project_scripts() {
         }
         let output = command
             .arg("check")
-            .env("PATH", format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")))
+            .env(
+                "PATH",
+                format!("{}:{}", dir.path().display(), std::env::var("PATH").expect("PATH")),
+            )
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("RS_INFRA_BIN_DIR")
             .output()
             .expect("CI check");
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        assert!(dir.path().join("verifier-ran").is_file(), "fixed fuzz verifier did not run");
+        assert!(
+            dir.path().join("verifier-ran").is_file(),
+            "fixed fuzz verifier did not run"
+        );
         for sentinel in ["legacy-hook-ran", "managed-hook-ran", "fuzz-preflight-ran"] {
             assert!(!dir.path().join(sentinel).exists(), "executed {sentinel}");
         }
@@ -1359,7 +1375,10 @@ fn test_default_check_and_fuzz_selection_never_run_project_scripts() {
 
 #[test]
 fn test_legacy_local_script_fields_are_rejected_with_migration_guidance() {
-    for field in ["hook = 'project-ci-check.sh'", "fuzz_preflight = '.infra/project-fuzz-check.sh'"] {
+    for field in [
+        "hook = 'project-ci-check.sh'",
+        "fuzz_preflight = '.infra/project-fuzz-check.sh'",
+    ] {
         let dir = fixture(&format!("tasks = ['verify']\n[local]\n{field}\n"));
         script(&dir, "project-ci-check.sh", "#!/bin/sh\ntouch legacy-hook-ran\n");
         let output = run(&dir, "check");
@@ -1381,7 +1400,12 @@ fn test_project_hook_task_is_rejected_by_config_and_cli() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
         .env("RS_INFRA_CARGO_RUN", "0")
-        .args(["--project", dir.path().to_str().expect("project"), "--only=project-hook", "check"])
+        .args([
+            "--project",
+            dir.path().to_str().expect("project"),
+            "--only=project-hook",
+            "check",
+        ])
         .output()
         .expect("legacy task selection");
     assert!(!output.status.success());

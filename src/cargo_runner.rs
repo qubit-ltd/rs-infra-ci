@@ -57,11 +57,7 @@ pub(crate) fn wrap(spec: &CommandSpec) -> Result<Option<Command>> {
     let delegated = match executable {
         Some("rs-infra-verify") => spec.args.iter().any(|argument| argument == "run"),
         Some(
-            "rs-infra-coverage"
-            | "rs-infra-platform"
-            | "rs-infra-pages"
-            | "rs-infra-dependency"
-            | "rs-infra-style",
+            "rs-infra-coverage" | "rs-infra-platform" | "rs-infra-pages" | "rs-infra-dependency" | "rs-infra-style",
         ) => true,
         _ => false,
     };

@@ -272,9 +272,10 @@ pub fn plan(project: &Path, tasks: Vec<Task>) -> Result<()> {
 /// Each command inherits the caller's standard input, output, and error
 /// streams. When `RS_INFRA_BIN_DIR` is set, task executables are resolved from
 /// that directory; otherwise they are resolved through the process `PATH`.
-/// Cargo and infrastructure tools use their own executable paths. Matrix dependency checks
-/// temporarily update Cargo.lock and restore it on normal success or failure.
-/// Audit may retry with cached data according to the local configuration.
+/// Cargo and infrastructure tools use their own executable paths. Matrix
+/// dependency checks temporarily update Cargo.lock and restore it on normal
+/// success or failure. Audit may retry with cached data according to the local
+/// configuration.
 ///
 /// # Parameters
 ///

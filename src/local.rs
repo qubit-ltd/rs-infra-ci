@@ -394,7 +394,6 @@ mod audit_entrypoint_tests {
         audit(project.path(), &command, &LocalConfig::default(), &execution).expect("successful audit");
         execution.cleanup().expect("cleanup");
     }
-
 }
 
 #[cfg(test)]

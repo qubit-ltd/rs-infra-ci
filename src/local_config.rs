@@ -103,7 +103,9 @@ impl LocalConfig {
         let local = document.as_ref().and_then(|value| value.get("local"));
         for key in ["hook", "fuzz_preflight"] {
             if local.is_some_and(|value| value.get(key).is_some()) {
-                bail!("[local].{key} is no longer supported; remove it and move required checks into Cargo tests (see README.md)");
+                bail!(
+                    "[local].{key} is no longer supported; remove it and move required checks into Cargo tests (see README.md)"
+                );
             }
         }
         let mut config: Self = local
