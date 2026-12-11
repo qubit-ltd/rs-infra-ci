@@ -163,7 +163,7 @@ jobs:
         run: rustup toolchain install nightly-2026-06-05 --profile minimal --component rustfmt --component clippy
       - name: Install project build toolchain
         # The configured Clippy task uses the project's default toolchain.
-        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src --component clippy
+        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src --component clippy
       - &infra-cache-key
         name: Prepare infrastructure cache
         id: infra-cache
@@ -210,15 +210,15 @@ jobs:
         if: runner.os != 'Linux'
         run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=clippy'
       - name: Run documentation tests
-        run: cargo +1.94.0 test --doc --verbose
+        run: cargo +1.100.0 test --doc --verbose
       - name: Run README dependency-version check
         run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite readme
       - name: Run package verification
         run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package
       - name: Install documentation toolchain
-        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src
+        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src
       - name: Generate strict all-features documentation
-        run: RUSTDOCFLAGS="-D warnings -D missing-docs" cargo +1.94.0 doc --all-features --no-deps --verbose
+        run: RUSTDOCFLAGS="-D warnings -D missing-docs" cargo +1.100.0 doc --all-features --no-deps --verbose
       - name: Upload documentation artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
@@ -322,7 +322,7 @@ jobs:
           fi
       - name: Fetch locked dependencies for feature matrix
         if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
-        run: cargo +1.94.0 fetch --locked
+        run: cargo +1.100.0 fetch --locked
       - name: Package prefetched dependencies
         if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
         run: |
@@ -360,7 +360,7 @@ jobs:
           toolchain: 1.94
           components: rust-src
       - name: Install matrix build toolchain
-        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src
+        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src
       - name: Install matrix Clippy toolchain when required
         if: matrix.needs_clippy
         run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
@@ -442,12 +442,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/llvm-cov-tool
-          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-rust1.94.0-0.8.6
+          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-rust1.100.0-0.8.6
       - &install-llvm-cov
         name: Install cargo-llvm-cov
         run: |
           tool_root="$RUNNER_TEMP/llvm-cov-tool"
-          cargo +1.94.0 install --root "$tool_root" cargo-llvm-cov --version 0.8.6 --locked
+          cargo +1.100.0 install --root "$tool_root" cargo-llvm-cov --version 0.8.6 --locked
           echo "$tool_root/bin" >> "$GITHUB_PATH"
       - name: Collect and check coverage
         env:
@@ -457,8 +457,8 @@ jobs:
       - name: Build project (release)
         if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
         run: |
-          rustup toolchain install 1.94.0 --profile minimal --component rust-src
-          cargo +1.94.0 build --release --verbose
+          rustup toolchain install 1.100.0 --profile minimal --component rust-src
+          cargo +1.100.0 build --release --verbose
       - name: Comment coverage on pull request
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v7
