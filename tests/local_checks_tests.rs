@@ -473,7 +473,8 @@ fn test_verification_defaults_to_overlapping_with_isolated_builds_and_joins_befo
     let dir = fixture("tasks = ['miri', 'coverage', 'verify']\n");
     fs::write(dir.path().join("Cargo.lock"), "baseline").expect("lockfile");
     script(&dir, "rustup", "#!/bin/sh\nexit 0\n");
-    for (tool, stage, peer) in [("rs-infra-coverage", "coverage", "miri")] {
+    {
+        let (tool, stage, peer) = ("rs-infra-coverage", "coverage", "miri");
         script(
             &dir,
             tool,
