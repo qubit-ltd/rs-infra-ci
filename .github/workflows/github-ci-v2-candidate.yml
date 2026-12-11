@@ -1,0 +1,30 @@
+name: Shared Rust CI v2 candidate
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/github-ci-v2.yml
+      - .github/workflows/github-ci-v2-candidate.yml
+      - tests/github_ci_v2_tests.py
+      - tests/fixtures/github-ci-v2/**
+
+permissions:
+  contents: read
+  pull-requests: write
+  pages: write
+  id-token: write
+
+jobs:
+  contract-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: Run v2 workflow contract tests
+        run: python3 tests/github_ci_v2_tests.py
+
+  candidate:
+    needs: [contract-tests]
+    uses: ./.github/workflows/github-ci-v2.yml
+    with:
+      verify-os: '["ubuntu-latest"]'
+      feature-matrix-enabled: true

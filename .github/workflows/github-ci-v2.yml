@@ -1,0 +1,809 @@
+name: Shared Rust CI v2
+
+on:
+  workflow_call:
+    inputs:
+      verify-os:
+        description: JSON array of runners for the verify job
+        type: string
+        default: '["ubuntu-latest"]'
+      memory-check-os:
+        description: JSON array of Linux/macOS runners for opted-in Miri and AddressSanitizer checks
+        type: string
+        default: '["ubuntu-latest"]'
+      feature-test-os:
+        description: JSON array of runners for additional no-default/all-features tests
+        type: string
+        default: '[]'
+      cross-targets:
+        description: JSON array of compile-only Rust targets
+        type: string
+        default: '[]'
+      contract-tests:
+        description: JSON array of integration test target names
+        type: string
+        default: '[]'
+      fuzz-check:
+        description: Compile fuzz targets with warnings denied
+        type: boolean
+        default: false
+      fuzz-jobs:
+        description: Maximum concurrent targets in the Linux fuzz smoke suite (0 uses serial cargo fuzz run)
+        type: number
+        default: 8
+      fuzz-max-len:
+        description: Maximum fuzz input length for the infrastructure suite
+        type: string
+        default: '4096'
+      feature-matrix-prefetch:
+        description: Fetch locked dependencies before the feature matrix
+        type: boolean
+        default: false
+      feature-matrix-enabled:
+        description: Validate and run the configured feature matrix
+        type: boolean
+        default: true
+      feature-matrix-max-parallel:
+        description: Maximum number of concurrent feature matrix checks
+        type: number
+        default: 8
+      compiler-cache:
+        description: Enable GitHub-backed sccache for Rust compilation
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  pages: write
+  id-token: write
+
+env:
+  RS_INFRA_PROJECT_ROOT: ${{ github.workspace }}/project
+  RS_INFRA_UPSTREAM: ${{ github.workspace }}/upstream-tools
+
+defaults:
+  run:
+    shell: bash
+    working-directory: project
+
+jobs:
+  dependency-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - &checkout-project
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: project
+      - &checkout-upstream-tools
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: qubit-ltd/rs-infra-tools
+          ref: db14d0251a021ca62f5f37c8bb08715e41d21721
+          path: upstream-tools
+      - &validate-upstream-snapshot
+        name: Check project snapshot with upstream source
+        run: |
+          git -C "$RS_INFRA_UPSTREAM" rev-parse HEAD
+          python_cmd=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" "$RS_INFRA_UPSTREAM/assets/project-bootstrap/sync.py" \
+            --project-root "$RS_INFRA_PROJECT_ROOT" \
+            --package-root "$RS_INFRA_UPSTREAM/assets/project-bootstrap" --check
+      - &prepare-upstream-path-dependencies
+        name: Prepare sibling dependencies with upstream source
+        env:
+          RS_INFRA_SHARED_ROOT: ${{ github.workspace }}/upstream-tools
+        run: bash "$RS_INFRA_UPSTREAM/.infra/lib/prepare-local-path-dependencies.sh"
+      - &configure-upstream-bin-dir
+        name: Configure upstream binary directory and cache
+        run: |
+          tool_dir="$RUNNER_TEMP/infra-cache/rs-infra/tools"
+          mkdir -p "$tool_dir"
+          echo "RS_INFRA_CACHE_DIR=$RUNNER_TEMP/infra-cache" >> "$GITHUB_ENV"
+          echo "RS_INFRA_BIN_DIR=$tool_dir" >> "$GITHUB_ENV"
+          echo "$tool_dir" >> "$GITHUB_PATH"
+      - &install-sccache
+        name: Install sccache
+        id: sccache
+        if: inputs.compiler-cache && env.RS_INFRA_SCCACHE != '0'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        continue-on-error: true
+        with:
+          version: v0.20.1
+      - &enable-sccache
+        name: Enable Rust compiler cache
+        if: steps.sccache.outcome == 'success'
+        shell: bash
+        run: |
+          {
+            echo 'SCCACHE_GHA_ENABLED=true'
+            if [[ ! -v RUSTC_WRAPPER && ! -v RUSTC_WORKSPACE_WRAPPER && ! -v CARGO_BUILD_RUSTC_WRAPPER && ! -v CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER ]]; then
+              echo 'RUSTC_WRAPPER=sccache'
+              echo "CARGO_INCREMENTAL=${CARGO_INCREMENTAL-0}"
+              echo "SCCACHE_ALLOW_INCREMENTAL=${SCCACHE_ALLOW_INCREMENTAL-1}"
+            fi
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=${SCCACHE_IGNORE_SERVER_IO_ERROR-1}"
+          } >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install dependency tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-dependency.git --rev 4c3816e1bf2366be56948832060f3a51a3417311 --locked qubit-infra-dependency --bin rs-infra-dependency
+      - name: Check dependency baseline
+        run: rs-infra-dependency --project "$RS_INFRA_PROJECT_ROOT" --recursive check
+
+  verify:
+    if: fromJSON(inputs.verify-os)[0] != null
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        os: ${{ fromJSON(inputs.verify-os) }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: project
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install Rustfmt toolchain
+        if: runner.os == 'Linux'
+        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component rustfmt --component clippy
+      - name: Install project build toolchain
+        # The configured Clippy task uses the project's default toolchain.
+        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src --component clippy
+      - &infra-cache-key
+        name: Prepare infrastructure cache
+        id: infra-cache
+        shell: bash
+        run: |
+          echo "RS_INFRA_CACHE_DIR=$RUNNER_TEMP/infra-cache" >> "$GITHUB_ENV"
+          echo "toolchain=$(rustc -vV | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-hosted}" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - &restore-infra-cache
+        name: Cache infrastructure binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/infra-cache/rs-infra/tools
+          key: infra-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.infra-cache.outputs.image }}-${{ steps.infra-cache.outputs.toolchain }}-${{ hashFiles('project/.infra/**/*.toml') }}-${{ steps.infra-cache.outputs.week }}
+      - name: Install CI orchestrator
+        env:
+          RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}
+        run: |
+          echo "Installing rs-infra-ci@$RS_INFRA_CI_REVISION"
+          cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-ci.git --rev "$RS_INFRA_CI_REVISION" --locked qubit-infra-ci --bin rs-infra-ci
+          suffix=''
+          if [ "$RUNNER_OS" = Windows ]; then suffix='.exe'; fi
+          echo "RS_INFRA_CI_BIN=$RS_INFRA_BIN_DIR/rs-infra-ci$suffix" >> "$GITHUB_ENV"
+      - name: Install verification tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-verify.git --rev c4059354231972f73fa1ad2cad896805003be92a --locked qubit-infra-verify --bin rs-infra-verify
+      - name: Install style tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-style.git --rev 78abb8170843c3acd8173cb7bd4d4f561c3978939 --locked qubit-infra-style --bin rs-infra-style
+      - name: Prepare shared verification target
+        run: |
+          target="$RUNNER_TEMP/verify-target"
+          mkdir -p "$target"
+          echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
+          echo 'RS_INFRA_REUSE_CARGO_TARGET_DIR=1' >> "$GITHUB_ENV"
+      - name: Run infrastructure CI orchestration
+        run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify'
+      - name: Run style and coverage Clippy
+        if: runner.os == 'Linux'
+        run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=style,clippy,coverage-cfg-clippy'
+      - name: Install Clippy toolchain on additional platforms
+        if: runner.os != 'Linux'
+        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
+      - name: Run Clippy on additional platforms
+        if: runner.os != 'Linux'
+        run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=clippy'
+      - name: Run documentation tests
+        run: cargo +1.94.0 test --doc --verbose
+      - name: Run README dependency-version check
+        run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite readme
+      - name: Run package verification
+        run: rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package
+      - name: Install documentation toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src
+      - name: Generate strict all-features documentation
+        run: RUSTDOCFLAGS="-D warnings -D missing-docs" cargo +1.94.0 doc --all-features --no-deps --verbose
+      - name: Upload documentation artifact
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustdoc
+          path: ${{ runner.temp }}/verify-target/doc
+          retention-days: 14
+          if-no-files-found: error
+
+  tool-version-platform:
+    name: Upstream planner fixture (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: shared-workflow
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+      - name: Install pinned CI binary
+        env:
+          RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}
+        run: |
+          echo "Installing rs-infra-ci@$RS_INFRA_CI_REVISION"
+          cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-ci.git --rev "$RS_INFRA_CI_REVISION" --locked qubit-infra-ci --bin rs-infra-ci
+      - name: Match the installed planner against the repository fixture
+        run: |
+          python_cmd=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" - "$RS_INFRA_PROJECT_ROOT/../shared-workflow/tests/fixtures/github-ci-v2/project" <<'PYTHON'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          fixture = Path(sys.argv[1])
+          with tempfile.TemporaryDirectory(prefix='rs-infra-matrix-fixture-') as temp:
+              actual_path = Path(temp) / 'matrix.json'
+              subprocess.run([
+                  'rs-infra-ci', '--project', str(fixture), 'matrix', 'plan',
+                  '--output', str(actual_path),
+              ], check=True)
+              actual = json.loads(actual_path.read_text())
+          expected = json.loads((fixture / 'matrix-plan.json').read_text())
+          if actual != expected:
+              raise SystemExit(f'matrix plan mismatch: expected {expected!r}; got {actual!r}')
+          print('validated linux, macos, and windows matrix rows')
+          PYTHON
+
+  feature-matrix-plan:
+    if: inputs.feature-matrix-enabled
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has-checks: ${{ steps.plan.outputs.has-checks }}
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - *infra-cache-key
+      - *restore-infra-cache
+      - *configure-upstream-bin-dir
+      - name: Build upstream matrix planner
+        run: |
+          mkdir -p "$RUNNER_TEMP/rs-infra-ci-source"
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" init
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" remote add origin https://github.com/qubit-ltd/rs-infra-ci.git
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" fetch --depth=1 origin '${{ job.workflow_sha }}'
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" rev-parse HEAD
+          cargo build --manifest-path "$RUNNER_TEMP/rs-infra-ci-source/Cargo.toml" --release --locked
+      - name: Validate and plan feature matrix
+        id: plan
+        run: |
+          "$RUNNER_TEMP/rs-infra-ci-source/target/release/rs-infra-ci" --project "$RS_INFRA_PROJECT_ROOT" matrix plan \
+            --output "$RUNNER_TEMP/feature-matrix.json"
+          echo "matrix=$(jq -c . "$RUNNER_TEMP/feature-matrix.json")" >> "$GITHUB_OUTPUT"
+          if [ "$(jq '.include | length' "$RUNNER_TEMP/feature-matrix.json")" -gt 0 ]; then
+            echo 'has-checks=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'has-checks=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch locked dependencies for feature matrix
+        if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
+        run: cargo +1.94.0 fetch --locked
+      - name: Package prefetched dependencies
+        if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
+        run: |
+          cargo_home_dir="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home_dir/registry" "$cargo_home_dir/git"
+          tar -czf "$RUNNER_TEMP/cargo-sources.tar.gz" -C "$cargo_home_dir" registry git
+      - name: Upload prefetched dependencies
+        if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: feature-matrix-dependencies
+          path: ${{ runner.temp }}/cargo-sources.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  feature-matrix:
+    if: needs.feature-matrix-plan.outputs.has-checks == 'true'
+    needs: [feature-matrix-plan]
+    name: Feature matrix (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.feature-matrix-max-parallel }}
+      matrix: ${{ fromJSON(needs.feature-matrix-plan.outputs.matrix) }}
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install matrix build toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal --component rust-src
+      - name: Install matrix Clippy toolchain when required
+        if: matrix.needs_clippy
+        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
+      - uses: actions/download-artifact@v8
+        if: inputs.feature-matrix-prefetch
+        with:
+          name: feature-matrix-dependencies
+          path: ${{ runner.temp }}/feature-matrix-dependencies
+      - name: Restore prefetched dependencies
+        if: inputs.feature-matrix-prefetch
+        run: |
+          cargo_home_dir="${CARGO_HOME:-$HOME/.cargo}"
+          mkdir -p "$cargo_home_dir"
+          tar -xzf "$RUNNER_TEMP/feature-matrix-dependencies/cargo-sources.tar.gz" -C "$cargo_home_dir"
+      - name: Build upstream matrix runner for this platform
+        run: |
+          mkdir -p "$RUNNER_TEMP/rs-infra-ci-source"
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" init
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" remote add origin https://github.com/qubit-ltd/rs-infra-ci.git
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" fetch --depth=1 origin '${{ job.workflow_sha }}'
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/rs-infra-ci-source" rev-parse HEAD
+          cargo build --manifest-path "$RUNNER_TEMP/rs-infra-ci-source/Cargo.toml" --release --locked
+      - name: Install ONNX Runtime 1.24.2 for dynamic-loader behavior
+        if: matrix.name == 'dynamic-loader-behavior'
+        id: onnxruntime
+        run: |
+          archive="$RUNNER_TEMP/onnxruntime-linux-x64-1.24.2.tgz"
+          install_root="$RUNNER_TEMP/onnxruntime-1.24.2"
+          curl --fail --location --retry 3 \
+            --header 'Accept: application/octet-stream' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            https://api.github.com/repos/microsoft/onnxruntime/releases/assets/358441215 \
+            --output "$archive"
+          echo '43725474ba5663642e17684717946693850e2005efbd724ac72da278fead25e6  '"$archive" | sha256sum --check --status
+          mkdir -p "$install_root"
+          tar -xzf "$archive" --directory "$install_root"
+          library="$install_root/onnxruntime-linux-x64-1.24.2/lib/libonnxruntime.so.1.24.2"
+          test -f "$library"
+          echo "library=$library" >> "$GITHUB_OUTPUT"
+      - name: Run selected feature matrix check
+        if: matrix.name != 'dynamic-loader-behavior'
+        env:
+          MATRIX_CHECK: ${{ matrix.name }}
+        run: |
+          runner="$RUNNER_TEMP/rs-infra-ci-source/target/release/rs-infra-ci"
+          if [ "$RUNNER_OS" = Windows ]; then runner="$runner.exe"; fi
+          "$runner" --project "$RS_INFRA_PROJECT_ROOT" matrix run --check "$MATRIX_CHECK"
+      - name: Run dynamic-loader behavior matrix check
+        if: matrix.name == 'dynamic-loader-behavior'
+        env:
+          ORT_LIBRARY_PATH: ${{ steps.onnxruntime.outputs.library }}
+        run: |
+          runner="$RUNNER_TEMP/rs-infra-ci-source/target/release/rs-infra-ci"
+          "$runner" --project "$RS_INFRA_PROJECT_ROOT" matrix run --check dynamic-loader-behavior
+
+  coverage:
+    if: fromJSON(inputs.verify-os)[0] != null
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install coverage tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-coverage.git --rev ad1fb19da9f2836c3d980ecb377f87cdf49a38da --locked qubit-infra-coverage --bin rs-infra-coverage
+      - &cache-llvm-cov
+        name: Cache cargo-llvm-cov
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/llvm-cov-tool
+          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-rust1.94.0-0.8.6
+      - &install-llvm-cov
+        name: Install cargo-llvm-cov
+        run: |
+          tool_root="$RUNNER_TEMP/llvm-cov-tool"
+          cargo +1.94.0 install --root "$tool_root" cargo-llvm-cov --version 0.8.6 --locked
+          echo "$tool_root/bin" >> "$GITHUB_PATH"
+      - name: Collect and check coverage
+        env:
+          # Rust 1.94 non-incremental coverage can lose counters for inline functions.
+          CARGO_INCREMENTAL: "1"
+        run: rs-infra-coverage --project "$RS_INFRA_PROJECT_ROOT" collect
+      - name: Build project (release)
+        if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --component rust-src
+          cargo +1.94.0 build --release --verbose
+      - name: Comment coverage on pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        continue-on-error: true
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- rs-infra-coverage-report -->';
+            const body = marker + '\n' + fs.readFileSync('project/coverage-summary.md', 'utf8');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const previous = comments.find((comment) => comment.user.type === 'Bot' && comment.body && comment.body.includes(marker));
+            if (previous) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+      - name: Upload coverage artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: |
+            project/lcov.info
+            project/coverage.txt
+            project/coverage.json
+            project/coverage-badge.json
+            project/coverage-summary.md
+            project/ci-summary.json
+            project/target/llvm-cov/html
+            project/target/llvm-cov/cobertura.xml
+          retention-days: 14
+          if-no-files-found: error
+
+  pages:
+    if: ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && needs.verify.result == 'success' && needs.coverage.result == 'success' && (needs.feature-matrix-plan.result == 'success' || (!inputs.feature-matrix-enabled && needs.feature-matrix-plan.result == 'skipped')) && (needs.feature-matrix.result == 'success' || needs.feature-matrix.result == 'skipped') }}
+    needs: [verify, feature-matrix-plan, feature-matrix, coverage]
+    outputs:
+      deploy: ${{ steps.pages-config.outputs.deploy }}
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - name: Validate Pages configuration
+        id: pages-config
+        run: |
+          jq -e '.deploy | type == "boolean"' .infra/pages/pages.json >/dev/null
+          echo "deploy=$(jq -r .deploy .infra/pages/pages.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-reports
+          path: project
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install Pages tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-pages.git --rev f6f2d984e1e600bcdd32c266cadc162f8cdb0445 --locked qubit-infra-pages --bin rs-infra-pages
+      - name: Build Pages site
+        run: rs-infra-pages --project "$RS_INFRA_PROJECT_ROOT" build
+      - name: Prepare Pages artifact
+        run: rs-infra-pages --project "$RS_INFRA_PROJECT_ROOT" artifact
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: project/public
+
+  pages-deploy:
+    if: ${{ always() && needs.pages.result == 'success' && needs.pages.outputs.deploy == 'true' }}
+    needs: [pages]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/deploy-pages@v4
+
+  advanced-verification-plan:
+    if: fromJSON(inputs.verify-os)[0] != null
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Plan configured infrastructure suites
+        id: plan
+        env:
+          MEMORY_CHECK_OS: ${{ inputs.memory-check-os }}
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tomllib
+
+          root = Path(os.environ['RS_INFRA_PROJECT_ROOT'])
+          runners = json.loads(os.environ['MEMORY_CHECK_OS'])
+          if not isinstance(runners, list) or not runners or any(
+              not isinstance(r, str) or not r.startswith(('ubuntu-', 'macos-')) for r in runners
+          ):
+              raise ValueError('memory-check-os must be a nonempty JSON array of Ubuntu/macOS runners')
+          metadata = json.loads(subprocess.check_output(
+              ['cargo', 'metadata', '--no-deps', '--format-version', '1'], cwd=root, text=True
+          ))
+          members = set(metadata['workspace_members'])
+          enabled = {'audit'}
+          for package in metadata['packages']:
+              if package['id'] not in members:
+                  continue
+              md = package.get('metadata') or {}
+              cfg = md.get('rs-infra', md.get('rs-ci', {}))
+              if not isinstance(cfg, dict):
+                  raise ValueError('package infrastructure metadata must be a table')
+              miri = cfg.get('miri', False)
+              if not isinstance(miri, bool):
+                  raise ValueError('miri must be a boolean')
+              sanitizers = cfg.get('sanitizers', [])
+              if not isinstance(sanitizers, list) or any(s != 'address' for s in sanitizers) or len(sanitizers) > 1:
+                  raise ValueError('sanitizers must be an array containing at most one address entry')
+              if miri:
+                  enabled.add('miri')
+              if 'address' in sanitizers:
+                  enabled.add('address-sanitizer')
+              if any(dep.get('name') == 'loom' for dep in package.get('dependencies', [])):
+                  enabled.add('loom')
+          for suite, paths in {
+              'cross': ['.infra/ci/cross.toml', 'Cross.toml', '.rs-ci-cross.toml'],
+              'platform': ['.infra/ci/platform.toml', '.rs-ci-platform.toml'],
+          }.items():
+              if any((root / path).is_file() for path in paths):
+                  enabled.add(suite)
+          fuzz_manifest = root / 'fuzz/Cargo.toml'
+          if fuzz_manifest.is_file():
+              fuzz = tomllib.loads(fuzz_manifest.read_text())
+              if fuzz.get('package', {}).get('metadata', {}).get('cargo-fuzz') is True:
+                  enabled.add('fuzz')
+          matrix = {'include': [
+              {'suite': suite, 'os': runner}
+              for suite in ['miri', 'address-sanitizer', 'loom', 'fuzz', 'audit', 'cross', 'platform']
+              if suite in enabled
+              for runner in (list(dict.fromkeys(runners)) if suite in {'miri', 'address-sanitizer'} else ['ubuntu-latest'])
+          ]}
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')
+          PYTHON
+
+  advanced-verification:
+    name: Infrastructure suite (${{ matrix.suite }} on ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    needs: [advanced-verification-plan]
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.advanced-verification-plan.outputs.matrix) }}
+    env:
+      RS_INFRA_NIGHTLY_TOOLCHAIN: nightly-2026-06-05
+      RS_INFRA_FUZZ_MODE: smoke
+      RS_INFRA_FUZZ_SECONDS_PER_TARGET: "10"
+      RS_INFRA_FUZZ_MAX_LEN: ${{ inputs.fuzz-max-len }}
+    steps:
+      - *checkout-project
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        with:
+          toolchain: 1.94
+          components: rust-src
+      - name: Install verification tool
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-verify.git --rev c4059354231972f73fa1ad2cad896805003be92a --locked qubit-infra-verify --bin rs-infra-verify
+      - name: Identify cargo-audit build toolchain
+        if: matrix.suite == 'audit'
+        id: audit-toolchain
+        run: echo "version=$(rustc -vV | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - name: Cache cargo-audit
+        if: matrix.suite == 'audit'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/audit-tool
+          key: cargo-audit-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.audit-toolchain.outputs.version }}-0.23.0
+      - name: Install suite-specific tools
+        if: matrix.suite != 'fuzz' || env.RS_INFRA_FUZZ_MODE != 'disabled'
+        run: |
+          case "${{ matrix.suite }}" in
+            audit)
+              tool_root="$RUNNER_TEMP/audit-tool"
+              cargo install --root "$tool_root" cargo-audit --version 0.23.0 --locked
+              echo "$tool_root/bin" >> "$GITHUB_PATH"
+              ;;
+            fuzz)
+              rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal
+              cargo install cargo-fuzz --locked --version 0.13.2
+              ;;
+            cross) cargo install --root "$RS_INFRA_BIN_DIR" --force cross --locked --version 0.2.5 ;;
+            miri)
+              rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal --component miri,rust-src
+              cargo +"$RS_INFRA_NIGHTLY_TOOLCHAIN" miri setup
+              ;;
+            address-sanitizer) rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal --component rust-src ;;
+          esac
+      - name: Run configured infrastructure suite
+        env:
+          VERIFY_SUITE: ${{ matrix.suite }}
+          FUZZ_JOBS: ${{ inputs.fuzz-jobs }}
+        run: |
+          case "$VERIFY_SUITE" in
+            loom) export RUSTFLAGS="--cfg loom" ;;
+            fuzz)
+              if [ "$FUZZ_JOBS" = 0 ]; then
+                unset RS_INFRA_FUZZ_JOBS
+              else
+                export RS_INFRA_FUZZ_JOBS="$FUZZ_JOBS"
+              fi
+              ;;
+          esac
+          rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite "$VERIFY_SUITE"
+      - name: Upload fuzz crash artifacts
+        if: ${{ failure() && matrix.suite == 'fuzz' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-artifacts-${{ github.sha }}
+          path: project/fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
+
+  cross-targets:
+    if: inputs.cross-targets != '[]'
+    name: Compile-only ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        target: ${{ fromJSON(inputs.cross-targets) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: project
+          submodules: recursive
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - name: Install Rust target
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: rustup toolchain install 1.94 --profile minimal --target "$RUST_TARGET"
+      - name: Compile-only check target
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: cargo +1.94 check --target "$RUST_TARGET"
+
+  feature-tests:
+    if: inputs.feature-test-os != '[]'
+    name: Feature tests (${{ matrix.os }}, ${{ matrix.features }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        os: ${{ fromJSON(inputs.feature-test-os) }}
+        features: ['--no-default-features', '--all-features']
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: project
+          submodules: recursive
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - name: Install Rust
+        run: rustup toolchain install 1.94 --profile minimal
+      - name: Run feature tests
+        run: cargo +1.94 test --locked ${{ matrix.features }} --no-fail-fast
+
+  contract-tests:
+    if: inputs.contract-tests != '[]'
+    name: Integration test (${{ matrix.test }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        test: ${{ fromJSON(inputs.contract-tests) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: project
+          submodules: recursive
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - name: Install Rust
+        run: rustup toolchain install 1.94 --profile minimal
+      - name: Run integration test
+        env:
+          TEST_TARGET: ${{ matrix.test }}
+        run: cargo +1.94 test --all-features --locked --test "$TEST_TARGET"
+
+  fuzz-check:
+    if: inputs.fuzz-check
+    name: Fuzz target compile check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: project
+          submodules: recursive
+      - *checkout-upstream-tools
+      - *validate-upstream-snapshot
+      - *prepare-upstream-path-dependencies
+      - *configure-upstream-bin-dir
+      - *install-sccache
+      - *enable-sccache
+      - name: Install Rust
+        run: rustup toolchain install 1.94 --profile minimal
+      - name: Check fuzz targets with warnings denied
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo +1.94 check --locked --manifest-path fuzz/Cargo.toml --bins

@@ -1,0 +1,1 @@
+{"version":1,"checks":[{"name":"three-platforms","commands":["check"],"os":["linux","macos","windows"]}]}

@@ -1,0 +1,1 @@
+{"include":[{"name":"three-platforms","needs_clippy":false,"os":"ubuntu-latest"},{"name":"three-platforms","needs_clippy":false,"os":"macos-latest"},{"name":"three-platforms","needs_clippy":false,"os":"windows-latest"}]}
