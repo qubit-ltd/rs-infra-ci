@@ -36,7 +36,7 @@ on:
         type: string
         default: '4096'
       verify-extra-script:
-        description: Additional verification commands after installing the legacy toolchain
+        description: Additional verification commands after installing the shared build toolchain
         type: string
         default: ''
       feature-matrix-prefetch:
@@ -78,7 +78,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         continue-on-error: true
         with:
-          version: v0.20.1
+          version: v0.21.0
       - &enable-sccache
         name: Enable Rust compiler cache
         if: steps.sccache.outcome == 'success'
@@ -97,7 +97,7 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
@@ -123,16 +123,54 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
-          components: rust-src
+          toolchain: 1.100.1
+          components: rust-src, clippy
+      - &select-project-toolchains
+        name: Read project toolchains
+        id: project-toolchains
+        shell: bash
+        run: |
+          python_cmd=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" - <<'PROJECT_TOOLCHAINS_PYTHON'
+          import os
+          from pathlib import Path
+          import re
+          import tomllib
+
+          path = Path(".infra/tools/defaults.toml")
+          try:
+              defaults = tomllib.loads(path.read_text(encoding="utf-8"))
+          except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+              raise SystemExit(f"{path}: cannot read toolchain defaults: {error}")
+          toolchains = {}
+          for key in ("build_toolchain", "clippy_toolchain", "nightly_toolchain"):
+              value = defaults.get(key)
+              if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value):
+                  raise SystemExit(f"{path}: {key} must be a Rust toolchain name")
+              toolchains[key] = value
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.writelines(f"{key}={value}\n" for key, value in toolchains.items())
+          PROJECT_TOOLCHAINS_PYTHON
+      - &install-project-build-toolchain
+        name: Install project build toolchain
+        shell: bash
+        env:
+          PROJECT_RUST: ${{ steps.project-toolchains.outputs.build_toolchain }}
+        run: rustup toolchain install "$PROJECT_RUST" --profile minimal --component rust-src
+      - name: Install project Clippy toolchain
+        shell: bash
+        env:
+          PROJECT_CLIPPY: ${{ steps.project-toolchains.outputs.clippy_toolchain }}
+        run: rustup toolchain install "$PROJECT_CLIPPY" --profile minimal --component clippy
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Install Rustfmt toolchain
         if: runner.os == 'Linux'
-        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component rustfmt --component clippy
-      - name: Install project build toolchain
-        # Project hooks may run cargo clippy with the project's default toolchain.
-        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src --component clippy
+        shell: bash
+        env:
+          PROJECT_NIGHTLY: ${{ steps.project-toolchains.outputs.nightly_toolchain }}
+        run: rustup toolchain install "$PROJECT_NIGHTLY" --profile minimal --component rustfmt
       - &infra-cache-key
         name: Prepare infrastructure cache
         id: infra-cache
@@ -159,9 +197,6 @@ jobs:
       - name: Run style and coverage Clippy
         if: runner.os == 'Linux'
         run: ./.infra/bin/ci-check.sh --only=style,clippy,coverage-cfg-clippy
-      - name: Install Clippy toolchain on additional platforms
-        if: runner.os != 'Linux'
-        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
       - name: Run Clippy on additional platforms
         if: runner.os != 'Linux'
         run: ./.infra/bin/ci-check.sh --only=clippy
@@ -171,13 +206,11 @@ jobs:
           VERIFY_EXTRA_SCRIPT: ${{ inputs.verify-extra-script }}
         run: bash -e -o pipefail -c "$VERIFY_EXTRA_SCRIPT"
       - name: Run documentation tests
-        run: cargo +1.100.0 test --doc --verbose
+        run: cargo +1.100.1 test --doc --verbose
       - name: Run README dependency-version check
         run: ./.infra/bin/infra-tool.sh rs-infra-verify --project "$GITHUB_WORKSPACE" run --suite readme
-      - name: Install documentation toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src
       - name: Generate strict all-features documentation
-        run: RUSTDOCFLAGS="-D warnings -D missing-docs" cargo +1.100.0 doc --all-features --no-deps --verbose
+        run: RUSTDOCFLAGS="-D warnings -D missing-docs" cargo +1.100.1 doc --all-features --no-deps --verbose
       - name: Upload documentation artifact
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
@@ -201,7 +234,7 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
@@ -221,7 +254,7 @@ jobs:
           fi
       - name: Fetch locked dependencies for feature matrix
         if: inputs.feature-matrix-prefetch && steps.plan.outputs.has-checks == 'true'
-        run: cargo +1.100.0 fetch --locked
+        run: cargo +1.100.1 fetch --locked
       - name: Package matrix runner and prefetched dependencies
         if: steps.plan.outputs.has-checks == 'true'
         run: |
@@ -259,15 +292,18 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
-      - name: Install matrix build toolchain
-        run: rustup toolchain install 1.100.0 --profile minimal --component rust-src
+      - *select-project-toolchains
+      - *install-project-build-toolchain
       - name: Install matrix Clippy toolchain when required
         if: matrix.needs_clippy
-        run: rustup toolchain install nightly-2026-06-05 --profile minimal --component clippy
+        shell: bash
+        env:
+          PROJECT_CLIPPY: ${{ steps.project-toolchains.outputs.clippy_toolchain }}
+        run: rustup toolchain install "$PROJECT_CLIPPY" --profile minimal --component clippy
       - uses: actions/download-artifact@v8
         with:
           name: feature-matrix-runner
@@ -340,14 +376,14 @@ jobs:
       - name: Collect and check coverage
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.coverage-toolchain.outputs.version }}
-          # Rust 1.94 non-incremental coverage can lose counters for inline functions.
+          # Preserve counters for inline functions on supported older toolchains.
           CARGO_INCREMENTAL: "1"
         run: ./.infra/bin/coverage.sh
       - name: Build project (release)
         if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
         run: |
-          rustup toolchain install 1.100.0 --profile minimal --component rust-src
-          cargo +1.100.0 build --release --verbose
+          rustup toolchain install 1.100.1 --profile minimal --component rust-src
+          cargo +1.100.1 build --release --verbose
       - name: Comment coverage on pull request
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/github-script@v7
@@ -395,12 +431,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         id: coverage-rust
         with:
-          toolchain: 1.100.0
+          toolchain: 1.100.1
           components: llvm-tools-preview, rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Validate Cargo path dependencies
-        run: cargo +1.100.0 metadata --locked --format-version 1
+        run: cargo +1.100.1 metadata --locked --format-version 1
       - *cache-llvm-cov
       - *install-llvm-cov
       - name: Collect and check derive coverage
@@ -437,7 +473,7 @@ jobs:
           path: .
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
@@ -474,7 +510,7 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
@@ -550,7 +586,7 @@ jobs:
       max-parallel: 8
       matrix: ${{ fromJSON(needs.advanced-verification-plan.outputs.matrix) }}
     env:
-      RS_INFRA_NIGHTLY_TOOLCHAIN: nightly-2026-06-05
+      RS_INFRA_NIGHTLY_TOOLCHAIN: nightly-2026-12-12
       RS_INFRA_FUZZ_MODE: smoke
       RS_INFRA_FUZZ_SECONDS_PER_TARGET: "10"
       RS_INFRA_FUZZ_MAX_LEN: ${{ inputs.fuzz-max-len }}
@@ -562,10 +598,12 @@ jobs:
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
+          toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
+      - *select-project-toolchains
+      - *install-project-build-toolchain
       - name: Identify cargo-audit build toolchain
         if: matrix.suite == 'audit'
         id: audit-toolchain
@@ -589,7 +627,7 @@ jobs:
               rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal
               cargo install cargo-fuzz --locked --version 0.13.2
               ;;
-            cross) cargo install cross --locked ;;
+            cross) cargo install cross --locked --version 0.2.5 ;;
             miri)
               rustup toolchain install "$RS_INFRA_NIGHTLY_TOOLCHAIN" --profile minimal --component miri,rust-src
               cargo +"$RS_INFRA_NIGHTLY_TOOLCHAIN" miri setup
@@ -641,11 +679,11 @@ jobs:
       - name: Install Rust target
         env:
           RUST_TARGET: ${{ matrix.target }}
-        run: rustup toolchain install 1.94 --profile minimal --target "$RUST_TARGET"
+        run: rustup toolchain install 1.100.1 --profile minimal --target "$RUST_TARGET"
       - name: Compile-only check target
         env:
           RUST_TARGET: ${{ matrix.target }}
-        run: cargo +1.94 check --target "$RUST_TARGET"
+        run: cargo +1.100.1 check --target "$RUST_TARGET"
 
   feature-tests:
     if: inputs.feature-test-os != '[]'
@@ -666,9 +704,9 @@ jobs:
       - name: Check centralized infrastructure snapshot
         run: ./update-infra.sh --check
       - name: Install Rust
-        run: rustup toolchain install 1.94 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Run feature tests
-        run: cargo +1.94 test --locked ${{ matrix.features }} --no-fail-fast
+        run: cargo +1.100.1 test --locked ${{ matrix.features }} --no-fail-fast
 
   contract-tests:
     if: inputs.contract-tests != '[]'
@@ -688,11 +726,11 @@ jobs:
       - name: Check centralized infrastructure snapshot
         run: ./update-infra.sh --check
       - name: Install Rust
-        run: rustup toolchain install 1.94 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Run integration test
         env:
           TEST_TARGET: ${{ matrix.test }}
-        run: cargo +1.94 test --all-features --locked --test "$TEST_TARGET"
+        run: cargo +1.100.1 test --all-features --locked --test "$TEST_TARGET"
 
   fuzz-check:
     if: inputs.fuzz-check
@@ -707,8 +745,8 @@ jobs:
       - name: Check centralized infrastructure snapshot
         run: ./update-infra.sh --check
       - name: Install Rust
-        run: rustup toolchain install 1.94 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Check fuzz targets with warnings denied
         env:
           RUSTFLAGS: -D warnings
-        run: cargo +1.94 check --locked --manifest-path fuzz/Cargo.toml --bins
+        run: cargo +1.100.1 check --locked --manifest-path fuzz/Cargo.toml --bins

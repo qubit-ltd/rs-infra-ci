@@ -1,4 +1,4 @@
-"""Behavior checks for the v1 workflow's coverage toolchain setup."""
+"""Behavior checks for the v1 workflow's Rust and coverage toolchain setup."""
 
 import os
 from pathlib import Path
@@ -13,7 +13,8 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/github-ci.ym
 
 class CoverageToolchainTests(unittest.TestCase):
     def setUp(self):
-        self.job = WORKFLOW.read_text().split("\n  coverage:\n", 1)[1].split(
+        self.workflow = WORKFLOW.read_text()
+        self.job = self.workflow.split("\n  coverage:\n", 1)[1].split(
             "\n  derive-coverage:\n", 1
         )[0]
         step = re.search(
@@ -25,7 +26,7 @@ class CoverageToolchainTests(unittest.TestCase):
         self.assertIsNotNone(step, "Coverage must select the caller's toolchain")
         self.select_toolchain = textwrap.dedent(step.group(1))
 
-    def select_from_fixture(self, defaults):
+    def select_from_fixture(self, defaults, selector=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / ".infra/tools/defaults.toml"
@@ -33,9 +34,9 @@ class CoverageToolchainTests(unittest.TestCase):
             config.write_text(defaults)
             output = root / "github-output"
             result = subprocess.run(
-                ["bash", "-e", "-o", "pipefail", "-c", self.select_toolchain],
+                ["bash", "-e", "-o", "pipefail", "-c", selector or self.select_toolchain],
                 cwd=root,
-                env={**os.environ, "GITHUB_OUTPUT": str(output)},
+                env={**os.environ, "GITHUB_OUTPUT": str(output), "RUNNER_OS": "Linux"},
                 text=True,
                 capture_output=True,
                 check=False,
@@ -67,6 +68,37 @@ class CoverageToolchainTests(unittest.TestCase):
         collect_step = coverage.split("\n      - name:", 1)[0]
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
         self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)
+
+    def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
+        match = re.search(
+            r"(?m)^      - &select-project-toolchains\n"
+            r"        name: Read project toolchains\n"
+            r"        id: project-toolchains\n"
+            r"        shell: bash\n"
+            r"        run: \|\n((?: {10}[^\n]*\n|\n)+)",
+            self.workflow,
+        )
+        self.assertIsNotNone(match)
+        selector = textwrap.dedent(match.group(1))
+        for version, nightly in (("1.94.0", "nightly-2026-06-05"), ("1.100.1", "nightly-2026-12-12")):
+            with self.subTest(version=version):
+                toolchains = dict(
+                    build_toolchain=version,
+                    clippy_toolchain=nightly,
+                    nightly_toolchain=nightly,
+                )
+                defaults = "".join(f'{key}="{value}"\n' for key, value in toolchains.items())
+                result, output = self.select_from_fixture(defaults, selector)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output, "".join(f"{key}={value}\n" for key, value in toolchains.items()))
+        result, output = self.select_from_fixture(
+            'build_toolchain="1.100.1"\nclippy_toolchain="--help"\nnightly_toolchain="nightly-2026-12-12"\n',
+            selector,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clippy_toolchain", result.stderr)
+        self.assertEqual(output, "")
+        self.assertNotIn("./.infra/bin/rust-toolchain.sh", self.workflow)
 
 
 if __name__ == "__main__":

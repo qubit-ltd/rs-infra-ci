@@ -104,7 +104,7 @@ class SharedWorkflowV2Tests(unittest.TestCase):
 
     def test_upstream_source_checkout_is_immutable_and_separate(self):
         self.assertIn('repository: qubit-ltd/rs-infra-tools', self.workflow)
-        self.assertIn('ref: db14d0251a021ca62f5f37c8bb08715e41d21721', self.workflow)
+        self.assertIn('ref: c534a9548885ad17a3f9b50ea723a70f7590ac3a', self.workflow)
         self.assertIn('path: upstream-tools', self.workflow)
         self.assertIn('path: project', self.workflow)
         self.assertIn('assets/project-bootstrap/sync.py', self.workflow)
@@ -112,7 +112,7 @@ class SharedWorkflowV2Tests(unittest.TestCase):
 
     def test_dependency_job_installs_and_runs_fixed_upstream_tool(self):
         job = self.jobs['dependency-baseline']
-        self.assertIn('--rev 4c3816e1bf2366be56948832060f3a51a3417311', job)
+        self.assertIn('--rev bf5305908db45d9725c1994aab7b3ad789151831', job)
         self.assertIn('rs-infra-dependency --project "$RS_INFRA_PROJECT_ROOT" --recursive check', job)
 
     def test_verify_job_runs_upstream_ci_without_duplicate_package_command(self):
@@ -121,7 +121,7 @@ class SharedWorkflowV2Tests(unittest.TestCase):
         self.assertIn('RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}', job)
         self.assertIn('"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify', job)
         self.assertIn('check --only-if-enabled=style,clippy,coverage-cfg-clippy', job)
-        self.assertIn('rs-infra-style.git --rev 45eef5a38c2864e3998c11c4f9a4d6d376cb2f61', job)
+        self.assertIn('rs-infra-style.git --rev 534d63482c063cff6b7a10d61701e4818581758c', job)
         self.assertNotIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package', job)
         self.assertNotIn('Run package verification', self.workflow)
         restore = job.index('Restore configured build toolchain')
@@ -137,13 +137,13 @@ class SharedWorkflowV2Tests(unittest.TestCase):
 
     def test_pages_job_uses_fixed_upstream_pages_tool(self):
         job = self.jobs['pages']
-        self.assertIn('--rev f6f2d984e1e600bcdd32c266cadc162f8cdb0445', job)
+        self.assertIn('--rev a32bc020ff1a2e3f217255e657b1a563e31854b3', job)
         self.assertIn('rs-infra-pages --project "$RS_INFRA_PROJECT_ROOT" build', job)
         self.assertIn('rs-infra-pages --project "$RS_INFRA_PROJECT_ROOT" artifact', job)
 
     def test_advanced_checks_use_fixed_upstream_verification_tool(self):
         job = self.jobs['advanced-verification']
-        self.assertIn('--rev c4059354231972f73fa1ad2cad896805003be92a', job)
+        self.assertIn('--rev cad63fa3bb17cc56dcb3b6fcc3a0193cf5863285', job)
         self.assertIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite "$VERIFY_SUITE"', job)
 
     def test_three_platform_job_matches_installed_binary_to_upstream_fixture(self):
