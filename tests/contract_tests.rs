@@ -164,6 +164,39 @@ fn test_default_task_selection_excludes_project_scripts() {
 }
 
 #[test]
+fn test_optional_quality_selection_keeps_configured_gates_and_skips_disabled_tasks() {
+    let configured = Config {
+        tasks: vec![
+            Task::Style,
+            Task::CoverageCfgClippy,
+            Task::Verify,
+            Task::FeatureMatrix,
+            Task::Coverage,
+        ],
+    };
+    let requested = [Task::Style, Task::Clippy, Task::CoverageCfgClippy];
+
+    assert_eq!(
+        configured.select_if_enabled(&requested).expect("optional selection"),
+        [Task::Style, Task::CoverageCfgClippy]
+    );
+
+    let clippy_only = Config {
+        tasks: vec![Task::Clippy],
+    };
+    assert_eq!(
+        clippy_only
+            .select_if_enabled(&requested)
+            .expect("missing optional gates"),
+        [Task::Clippy]
+    );
+    assert!(
+        clippy_only.select(&[Task::Verify]).is_err(),
+        "ordinary verify remains a strict, explicit gate"
+    );
+}
+
+#[test]
 fn test_platform_configuration_plans_one_independent_tool_command() {
     let project = tempdir().expect("temporary project");
     fs::create_dir_all(project.path().join(".infra/ci")).expect("CI directory");

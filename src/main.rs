@@ -65,7 +65,21 @@ fn execute() -> Result<()> {
     let result = (|| match cli.command {
         Command::Plan | Command::Check => {
             let config: Config = load_config(&cli.project)?;
-            let tasks = config.select(&cli.only)?;
+            let tasks = if cli.only_if_enabled.is_empty() {
+                config.select(&cli.only)?
+            } else {
+                let selected = config.select_if_enabled(&cli.only_if_enabled)?;
+                let skipped: Vec<_> = cli
+                    .only_if_enabled
+                    .iter()
+                    .filter(|task| !selected.contains(task))
+                    .map(ToString::to_string)
+                    .collect();
+                if !skipped.is_empty() {
+                    println!("optional tasks disabled by .infra/ci/ci.toml: {}", skipped.join(", "));
+                }
+                selected
+            };
             if matches!(cli.command, Command::Plan) {
                 plan_workflow(&cli.project, &tasks)
             } else {

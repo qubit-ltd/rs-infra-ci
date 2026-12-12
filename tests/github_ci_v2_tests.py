@@ -120,6 +120,8 @@ class SharedWorkflowV2Tests(unittest.TestCase):
         self.assertIn('--rev "$RS_INFRA_CI_REVISION"', job)
         self.assertIn('RS_INFRA_CI_REVISION: ${{ job.workflow_sha }}', job)
         self.assertIn('"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify', job)
+        self.assertIn('check --only-if-enabled=style,clippy,coverage-cfg-clippy', job)
+        self.assertIn('rs-infra-style.git --rev 45eef5a38c2864e3998c11c4f9a4d6d376cb2f61', job)
         self.assertNotIn('rs-infra-verify --project "$RS_INFRA_PROJECT_ROOT" run --suite package', job)
         self.assertNotIn('Run package verification', self.workflow)
         restore = job.index('Restore configured build toolchain')

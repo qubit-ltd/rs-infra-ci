@@ -26,6 +26,9 @@ pub(crate) struct Cli {
     /// Comma-separated tasks to run instead of all configured tasks.
     #[arg(long, value_delimiter = ',')]
     pub(crate) only: Vec<Task>,
+    /// Select only the listed tasks that are enabled in the project config.
+    #[arg(long, value_delimiter = ',', num_args = 1.., conflicts_with = "only")]
+    pub(crate) only_if_enabled: Vec<Task>,
     /// Allow coverage threshold shortfalls while still running coverage.
     #[arg(long)]
     pub(crate) ignore_coverage_thresholds: bool,

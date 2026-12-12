@@ -43,6 +43,10 @@ matrices and disabled coverage-configured Clippy are reported as skipped. An
 explicit list replaces the defaults; `--only` selects enabled tasks in the
 requested order.
 
+Shared workflows may use `--only-if-enabled` for optional caller-owned gates.
+It runs the requested gates that appear in `.infra/ci/ci.toml`, reports the
+disabled ones as skipped, and never replaces strict checks such as `--only=verify`.
+
 Configure the consumer project's `.infra/ci/ci.toml`:
 
 ```toml

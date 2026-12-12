@@ -190,6 +190,82 @@ fn test_platform_only_requires_explicit_configuration() {
 }
 
 #[test]
+fn test_optional_workflow_tasks_preserve_enabled_gates_and_report_missing_ones() {
+    let configured = fixture(
+        "tasks = ['style', 'coverage-cfg-clippy', 'verify', 'feature-matrix', 'coverage', 'readme', 'strict-doc']\n[local]\ncoverage_cfg_clippy = true\n",
+    );
+    let configured_plan = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            configured.path().to_str().expect("project"),
+            "--only-if-enabled=style,clippy,coverage-cfg-clippy",
+            "plan",
+        ])
+        .output()
+        .expect("optional configured-gates plan");
+    assert!(
+        configured_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&configured_plan.stderr)
+    );
+    let configured_output = String::from_utf8_lossy(&configured_plan.stdout);
+    assert!(configured_output.contains("optional tasks disabled by .infra/ci/ci.toml: clippy"));
+    assert!(configured_output.contains("job: style"));
+    assert!(configured_output.contains("job: coverage-cfg-clippy"));
+    assert!(configured_output.contains("RUSTFLAGS"));
+
+    let clippy_only = fixture("tasks = ['clippy']\n");
+    let optional_plan = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            clippy_only.path().to_str().expect("project"),
+            "--only-if-enabled=style,clippy,coverage-cfg-clippy",
+            "plan",
+        ])
+        .output()
+        .expect("clippy-only optional plan");
+    assert!(
+        optional_plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&optional_plan.stderr)
+    );
+    let optional_output = String::from_utf8_lossy(&optional_plan.stdout);
+    assert!(optional_output.contains("optional tasks disabled by .infra/ci/ci.toml: style, coverage-cfg-clippy"));
+    assert!(optional_output.contains("job: clippy"));
+
+    let explicit_verify = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            clippy_only.path().to_str().expect("project"),
+            "--only=verify",
+            "plan",
+        ])
+        .output()
+        .expect("strict verify selection");
+    assert!(!explicit_verify.status.success());
+    assert!(String::from_utf8_lossy(&explicit_verify.stderr).contains("task 'verify' is not enabled"));
+}
+
+#[test]
+fn test_optional_task_selector_requires_a_task_value() {
+    let dir = fixture("tasks = ['clippy']\n");
+    let output = Command::new(env!("CARGO_BIN_EXE_rs-infra-ci"))
+        .args([
+            "--project",
+            dir.path().to_str().expect("project"),
+            "--only-if-enabled",
+            "plan",
+        ])
+        .output()
+        .expect("bare optional selector");
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid value"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("plan succeeded"));
+}
+
+#[test]
 fn test_platform_failure_stops_subsequent_ci_tasks() {
     let dir = fixture("tasks = ['platform', 'verify']\n");
     script(

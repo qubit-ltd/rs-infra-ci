@@ -193,7 +193,7 @@ jobs:
       - name: Install verification tool
         run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-verify.git --rev c4059354231972f73fa1ad2cad896805003be92a --locked qubit-infra-verify --bin rs-infra-verify
       - name: Install style tool
-        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-style.git --rev 78abb8170843c3acd8173cb7bd4d4f561c3978939 --locked qubit-infra-style --bin rs-infra-style
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-style.git --rev 45eef5a38c2864e3998c11c4f9a4d6d376cb2f61 --locked qubit-infra-style --bin rs-infra-style
       - name: Prepare shared verification target
         run: |
           target="$RUNNER_TEMP/verify-target"
@@ -202,9 +202,9 @@ jobs:
           echo 'RS_INFRA_REUSE_CARGO_TARGET_DIR=1' >> "$GITHUB_ENV"
       - name: Run infrastructure CI orchestration
         run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=verify'
-      - name: Run style and coverage Clippy
+      - name: Run optional style and coverage Clippy
         if: runner.os == 'Linux'
-        run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only=style,clippy,coverage-cfg-clippy'
+        run: '"$RS_INFRA_CI_BIN" --project "$RS_INFRA_PROJECT_ROOT" check --only-if-enabled=style,clippy,coverage-cfg-clippy'
       - name: Install Clippy toolchain on additional platforms
         if: runner.os != 'Linux'
         run: ./.infra/bin/rust-toolchain.sh install --field clippy_toolchain --component clippy

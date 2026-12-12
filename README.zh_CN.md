@@ -40,6 +40,10 @@ rs-infra-ci --project /path/to/project check
 后续任务。缺少矩阵或未开启 coverage cfg Clippy 时会明确报告跳过。显式任务列表
 会替换默认列表；`--only` 按指定顺序执行已启用的任务。
 
+共享工作流可使用 `--only-if-enabled` 选择可选门禁。它只运行
+`.infra/ci/ci.toml` 中已启用的请求任务，并明确报告被跳过的任务；它不会替代
+`--only=verify` 这类严格检查。
+
 在使用此工具的项目中配置 `.infra/ci/ci.toml`：
 
 ```toml

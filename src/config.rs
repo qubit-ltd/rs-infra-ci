@@ -79,6 +79,30 @@ impl Config {
         validate_unique(only)?;
         Ok(only.to_vec())
     }
+
+    /// Resolves optional caller-owned gates against the project's enabled
+    /// tasks, preserving configured order and skipping disabled gates.
+    ///
+    /// # Parameters
+    ///
+    /// * `optional` - Tasks requested only when enabled by the project.
+    ///
+    /// # Returns
+    ///
+    /// The requested tasks that are configured, in project execution order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the configured task list or optional selection
+    /// contains duplicates.
+    pub fn select_if_enabled(&self, optional: &[Task]) -> Result<Vec<Task>> {
+        validate_unique(optional)?;
+        Ok(self
+            .select(&[])?
+            .into_iter()
+            .filter(|task| optional.contains(task))
+            .collect())
+    }
 }
 
 /// Rejects duplicate task entries while preserving their original order.
