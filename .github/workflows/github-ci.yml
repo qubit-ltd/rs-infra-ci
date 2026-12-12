@@ -297,10 +297,29 @@ jobs:
       - *enable-sccache
       - name: Check centralized infrastructure snapshot
         run: ./update-infra.sh --check
+      - name: Select coverage toolchain
+        id: coverage-toolchain
+        run: |
+          python3 - <<'COVERAGE_TOOLCHAIN_PYTHON'
+          import os
+          from pathlib import Path
+          import re
+          import tomllib
+
+          defaults = Path(".infra/tools/defaults.toml")
+          try:
+              version = tomllib.loads(defaults.read_text(encoding="utf-8")).get("build_toolchain")
+          except (OSError, UnicodeError, tomllib.TOMLDecodeError) as error:
+              raise SystemExit(f"{defaults}: cannot read build_toolchain: {error}")
+          if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version):
+              raise SystemExit(f"{defaults}: build_toolchain must be a Rust toolchain name")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\n")
+          COVERAGE_TOOLCHAIN_PYTHON
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
         with:
-          toolchain: 1.94
-          components: rust-src
+          toolchain: ${{ steps.coverage-toolchain.outputs.version }}
+          components: llvm-tools-preview, rust-src
       - name: Prepare local path dependencies
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - &cache-llvm-cov
@@ -317,6 +336,7 @@ jobs:
           echo "$tool_root/bin" >> "$GITHUB_PATH"
       - name: Collect and check coverage
         env:
+          RUSTUP_TOOLCHAIN: ${{ steps.coverage-toolchain.outputs.version }}
           # Rust 1.94 non-incremental coverage can lose counters for inline functions.
           CARGO_INCREMENTAL: "1"
         run: ./.infra/bin/coverage.sh
