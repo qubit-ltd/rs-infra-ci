@@ -132,7 +132,7 @@ class SharedWorkflowV2Tests(unittest.TestCase):
 
     def test_coverage_job_uses_fixed_upstream_coverage_tool(self):
         job = self.jobs['coverage']
-        self.assertIn('--rev ad1fb19da9f2836c3d980ecb377f87cdf49a38da', job)
+        self.assertIn('--rev 7234b25b69372f2789e975cdc55bbdd2fd5ec874', job)
         self.assertIn('rs-infra-coverage --project "$RS_INFRA_PROJECT_ROOT" collect', job)
 
     def test_pages_job_uses_fixed_upstream_pages_tool(self):

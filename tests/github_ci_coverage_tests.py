@@ -60,6 +60,10 @@ class CoverageToolchainTests(unittest.TestCase):
         install, coverage = self.job.split("- name: Collect and check coverage\n", 1)
         self.assertIn(f"toolchain: {selected}", install)
         self.assertIn("components: llvm-tools-preview, rust-src", install)
+        self.assertIn("id: coverage-rust", install)
+        self.assertIn("RUSTUP_TOOLCHAIN: ${{ steps.coverage-rust.outputs.name }}", install)
+        self.assertIn("rust${{ steps.coverage-rust.outputs.cachekey }}-0.9.4", install)
+        self.assertIn('cargo install --root "$tool_root" cargo-llvm-cov --version 0.9.4 --locked', install)
         collect_step = coverage.split("\n      - name:", 1)[0]
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
         self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)

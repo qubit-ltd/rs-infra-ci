@@ -317,6 +317,7 @@ jobs:
               output.write(f"version={version}\n")
           COVERAGE_TOOLCHAIN_PYTHON
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        id: coverage-rust
         with:
           toolchain: ${{ steps.coverage-toolchain.outputs.version }}
           components: llvm-tools-preview, rust-src
@@ -327,12 +328,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/llvm-cov-tool
-          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-rust1.100.0-0.8.6
+          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-rust${{ steps.coverage-rust.outputs.cachekey }}-0.9.4
       - &install-llvm-cov
         name: Install cargo-llvm-cov
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.coverage-rust.outputs.name }}
         run: |
           tool_root="$RUNNER_TEMP/llvm-cov-tool"
-          cargo +1.100.0 install --root "$tool_root" cargo-llvm-cov --version 0.8.6 --locked
+          cargo install --root "$tool_root" cargo-llvm-cov --version 0.9.4 --locked
           echo "$tool_root/bin" >> "$GITHUB_PATH"
       - name: Collect and check coverage
         env:
@@ -390,6 +393,7 @@ jobs:
       - name: Check centralized infrastructure snapshot
         run: ./update-infra.sh --check
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+        id: coverage-rust
         with:
           toolchain: 1.100.0
           components: llvm-tools-preview, rust-src

@@ -435,19 +435,19 @@ jobs:
       - *install-sccache
       - *enable-sccache
       - name: Install configured Rust toolchain
-        run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rust-src
+        run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rust-src --component llvm-tools-preview
 
       - name: Install coverage tool
-        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-coverage.git --rev ad1fb19da9f2836c3d980ecb377f87cdf49a38da --locked qubit-infra-coverage --bin rs-infra-coverage
+        run: cargo install --root "$RS_INFRA_BIN_DIR" --force --git https://github.com/qubit-ltd/rs-infra-coverage.git --rev 7234b25b69372f2789e975cdc55bbdd2fd5ec874 --locked qubit-infra-coverage --bin rs-infra-coverage
       - name: Cache cargo-llvm-cov
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/llvm-cov-tool
-          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-toolchain-${{ hashFiles('project/.infra/tools/defaults.toml') }}-0.8.6
+          key: cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}-toolchain-${{ hashFiles('project/.infra/tools/defaults.toml') }}-0.9.4
       - name: Install cargo-llvm-cov
         run: |
           tool_root="$RUNNER_TEMP/llvm-cov-tool"
-          cargo install --root "$tool_root" cargo-llvm-cov --version 0.8.6 --locked
+          cargo install --root "$tool_root" cargo-llvm-cov --version 0.9.4 --locked
           echo "$tool_root/bin" >> "$GITHUB_PATH"
       - name: Collect and check coverage
         env:
