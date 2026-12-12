@@ -499,7 +499,8 @@ fn execute_job(
         for mut spec in job.commands.iter().cloned() {
             spec.env.extend(isolated_env.clone());
             if job.task == Task::Fuzz && spec.executable == "rs-infra-verify" {
-                // Install the configured cargo-fuzz version before its verifier runs.
+                // Install the configured cargo-fuzz version before its verifier
+                // runs.
                 local::ensure_fuzz(project, config, execution)?;
             }
             if job.task == Task::Coverage && !enforce_thresholds {
