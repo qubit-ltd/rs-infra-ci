@@ -14,7 +14,10 @@ WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/github-ci.ym
 class AdvancedMatrixTests(unittest.TestCase):
     def plan(self, configs=(), runners='["ubuntu-latest"]', files=None, external=False):
         workflow = WORKFLOW.read_text()
-        match = re.search(r"          python3 - <<'PYTHON'\n(.*?)\n          PYTHON", workflow, re.S)
+        planner = workflow.split('\n  advanced-verification-plan:\n', 1)[1].split(
+            '\n  advanced-verification:\n', 1
+        )[0]
+        match = re.search(r"          python3 - <<'PYTHON'\n(.*?)\n          PYTHON", planner, re.S)
         self.assertIsNotNone(match, 'shared workflow must plan before allocating suite runners')
         script = '\n'.join(line[10:] for line in match[1].splitlines())
         packages = [dict(id=str(i), metadata=cfg, dependencies=[])

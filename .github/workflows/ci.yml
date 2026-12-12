@@ -46,6 +46,8 @@ jobs:
         run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rustfmt
       - name: Test advanced suite matrix planning
         run: python3 tests/advanced_matrix_tests.py
+      - name: Test legacy coverage toolchain selection
+        run: python3 tests/github_ci_coverage_tests.py
       - name: Test CI entrypoint locking
         run: python3 tests/ci_check_lock_tests.py
       - run: ./.infra/bin/align-ci.sh

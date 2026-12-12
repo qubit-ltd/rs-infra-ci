@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use tempfile::TempDir;
 use tempfile::tempdir;
 
 use crate::CommandSpec;
@@ -17,8 +18,8 @@ use crate::local::audit;
 use crate::local::execute;
 use crate::local_config::LocalConfig;
 
-#[test]
-fn test_audit_accepts_successful_command() {
+/// Creates a minimal Cargo project for the execution tests.
+fn cargo_project() -> TempDir {
     let project = tempdir().expect("project");
     fs::write(
         project.path().join("Cargo.toml"),
@@ -27,6 +28,12 @@ fn test_audit_accepts_successful_command() {
     .expect("manifest");
     fs::create_dir(project.path().join("src")).expect("source directory");
     fs::write(project.path().join("src/lib.rs"), "//! Fixture.\n").expect("source");
+    project
+}
+
+#[test]
+fn test_audit_accepts_successful_command() {
+    let project = cargo_project();
     let mut execution = Execution::new(project.path()).expect("execution");
     let command = CommandSpec {
         executable: "/bin/sh".into(),
@@ -39,7 +46,7 @@ fn test_audit_accepts_successful_command() {
 
 #[test]
 fn test_execute_reports_failure_to_start_child() {
-    let project = tempdir().expect("project");
+    let project = cargo_project();
     let execution = Execution::new(project.path()).expect("execution");
     let command = CommandSpec {
         executable: "/no/such/rs-infra-test-command".into(),
@@ -52,7 +59,7 @@ fn test_execute_reports_failure_to_start_child() {
 
 #[test]
 fn test_audit_reports_failure_to_start_child() {
-    let project = tempdir().expect("project");
+    let project = cargo_project();
     let execution = Execution::new(project.path()).expect("execution");
     let command = CommandSpec {
         executable: "/no/such/rs-infra-audit".into(),
