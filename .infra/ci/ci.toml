@@ -1,5 +1,5 @@
 # Bootstrap this orchestrator with Cargo itself.
-tasks = ["clippy"]
+tasks = ["style", "clippy"]
 
 [local]
 coverage_cfg_clippy = false
