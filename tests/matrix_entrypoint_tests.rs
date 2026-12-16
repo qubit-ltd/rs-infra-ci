@@ -191,5 +191,8 @@ fn test_serial_locked_check_rejects_lockfile_mismatch_without_changing_lockfile(
     let result = run_matrix_check(&package, "locked");
 
     assert!(result.is_err(), "--locked must reject an incomplete lockfile");
-    assert_eq!(fs::read(package.join("Cargo.lock")).expect("lockfile after run"), original_lock);
+    assert_eq!(
+        fs::read(package.join("Cargo.lock")).expect("lockfile after run"),
+        original_lock
+    );
 }

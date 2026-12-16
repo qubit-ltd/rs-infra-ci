@@ -1041,9 +1041,20 @@ mod public_entrypoint_tests {
         assert_eq!(commands.len(), 3);
         for (command, expected) in commands.iter().zip(["check", "test", "doc"]) {
             assert_eq!(command.args[1], expected);
-            assert_eq!(command.args.iter().filter(|argument| *argument == "--locked").count(), 1);
-            let locked = command.args.iter().position(|argument| argument == "--locked").expect("locked flag");
-            let separator = command.args.iter().position(|argument| argument == "--").unwrap_or(command.args.len());
+            assert_eq!(
+                command.args.iter().filter(|argument| *argument == "--locked").count(),
+                1
+            );
+            let locked = command
+                .args
+                .iter()
+                .position(|argument| argument == "--locked")
+                .expect("locked flag");
+            let separator = command
+                .args
+                .iter()
+                .position(|argument| argument == "--")
+                .unwrap_or(command.args.len());
             assert!(locked < separator);
         }
     }
