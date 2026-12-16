@@ -74,6 +74,7 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
                 "defaultFeatures",
                 "allFeatures",
                 "parallel",
+                "locked",
                 "dependency",
                 "manifestPath",
                 "testTargets",
@@ -121,6 +122,7 @@ fn checks(project: &Path, config: &LocalConfig) -> Result<Vec<Value>> {
             bail!("allFeatures conflicts with feature selection for {name}");
         }
         boolean(check, "parallel", true)?;
+        boolean(check, "locked", false)?;
         boolean(check, "lib", false)?;
         boolean(check, "release", false)?;
         boolean(
@@ -463,7 +465,7 @@ fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) 
             selection.extend(["--features".into(), features.join(",")]);
         }
     }
-    if check.get("dependency").is_some() {
+    if check.get("dependency").is_some() || boolean(check, "locked", false)? {
         selection.push("--locked".into());
     }
     for (key, flag) in [
@@ -773,7 +775,9 @@ fn run_check(
                     .iter()
                     .position(|argument| argument == "--")
                     .unwrap_or(command.args.len());
-                command.args.insert(separator, "--locked".into());
+                if !command.args.iter().any(|argument| argument == "--locked") {
+                    command.args.insert(separator, "--locked".into());
+                }
                 command
                     .env
                     .insert("CARGO_BUILD_BUILD_DIR".into(), target.to_string_lossy().into_owned());
@@ -1020,6 +1024,28 @@ mod public_entrypoint_tests {
         );
         assert!(commands[2].args.iter().any(|argument| argument == "--locked"));
         assert!(commands[2].args.iter().any(|argument| argument == "--workspace"));
+    }
+
+    #[test]
+    fn test_explicit_locked_is_added_once_to_check_test_and_doc_commands() {
+        let project = matrix_project();
+        fs::write(
+            project.path().join(".infra/ci/cargo-matrix.json"),
+            r#"{"version":1,"checks":[{"name":"locked","commands":["check","test","doc"],"locked":true}]}"#,
+        )
+        .expect("matrix");
+        let config = crate::local_config::LocalConfig::load(project.path()).expect("config");
+
+        let commands = super::plan(project.path(), &config).expect("matrix plan");
+
+        assert_eq!(commands.len(), 3);
+        for (command, expected) in commands.iter().zip(["check", "test", "doc"]) {
+            assert_eq!(command.args[1], expected);
+            assert_eq!(command.args.iter().filter(|argument| *argument == "--locked").count(), 1);
+            let locked = command.args.iter().position(|argument| argument == "--locked").expect("locked flag");
+            let separator = command.args.iter().position(|argument| argument == "--").unwrap_or(command.args.len());
+            assert!(locked < separator);
+        }
     }
 
     #[test]

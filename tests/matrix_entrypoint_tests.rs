@@ -40,7 +40,7 @@ fn test_public_matrix_plan_maps_configured_check_to_include_entry() {
     .expect("shared tool defaults");
     fs::write(
         project.path().join(".infra/ci/cargo-matrix.json"),
-        r#"{"version":1,"checks":[{"name":"minimal","commands":["check","clippy"]}]}"#,
+        r#"{"version":1,"checks":[{"name":"minimal","commands":["check","clippy"],"locked":true}]}"#,
     )
     .expect("matrix");
     let plan = plan_github_matrix(project.path()).expect("configured matrix plan");
@@ -69,6 +69,8 @@ fn test_matrix_plan_rejects_unknown_fields_unsafe_commands_and_manifest_paths() 
     for row in [
         r#"{"name":"bad","commands":["bash"]}"#,
         r#"{"name":"bad","commands":["test"],"script":".infra/a.sh"}"#,
+        r#"{"name":"bad","commands":["test"],"extra":true}"#,
+        r#"{"name":"bad","commands":["test"],"locked":"yes"}"#,
         r#"{"name":"bad","commands":["test"],"manifestPath":"../other/Cargo.toml"}"#,
         r#"{"name":"bad","commands":["test"],"manifestPath":"missing/Cargo.toml"}"#,
     ] {
@@ -150,4 +152,44 @@ fn test_public_matrix_run_reports_unknown_check() {
     let result = run_matrix_check(project.path(), "missing");
     assert!(result.is_err());
     assert!(format!("{:#}", result.expect_err("unknown check fails")).contains("unknown"));
+}
+
+#[test]
+fn test_serial_locked_check_rejects_lockfile_mismatch_without_changing_lockfile() {
+    let project = tempdir().expect("project");
+    let package = project.path().join("consumer");
+    fs::create_dir_all(package.join(".infra/tools")).expect("tool defaults directory");
+    fs::create_dir_all(package.join(".infra/ci")).expect("CI directory");
+    fs::write(
+        package.join(".infra/tools/defaults.toml"),
+        "build_toolchain = \"1.94.0\"\nclippy_toolchain = \"nightly-2026-06-05\"\nnightly_toolchain = \"nightly-2026-06-05\"\nfuzz_version = \"0.13.2\"\n",
+    )
+    .expect("tool defaults");
+    fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"matrix-locked-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nfixture-dep = { path = \"../fixture-dep\" }\n",
+    )
+    .expect("manifest");
+    fs::create_dir_all(package.join("src")).expect("source directory");
+    fs::write(package.join("src/lib.rs"), "//! Fixture.\n").expect("source");
+    let dependency = project.path().join("fixture-dep");
+    fs::create_dir_all(dependency.join("src")).expect("dependency source directory");
+    fs::write(
+        dependency.join("Cargo.toml"),
+        "[package]\nname = \"fixture-dep\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("dependency manifest");
+    fs::write(dependency.join("src/lib.rs"), "//! Fixture dependency.\n").expect("dependency source");
+    fs::write(package.join("Cargo.lock"), "version = 4\n\n").expect("stale lockfile");
+    let original_lock = fs::read(package.join("Cargo.lock")).expect("original lockfile");
+    fs::write(
+        package.join(".infra/ci/cargo-matrix.json"),
+        r#"{"version":1,"checks":[{"name":"locked","commands":["check"],"locked":true}]}"#,
+    )
+    .expect("matrix");
+
+    let result = run_matrix_check(&package, "locked");
+
+    assert!(result.is_err(), "--locked must reject an incomplete lockfile");
+    assert_eq!(fs::read(package.join("Cargo.lock")).expect("lockfile after run"), original_lock);
 }

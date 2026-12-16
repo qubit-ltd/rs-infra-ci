@@ -128,6 +128,8 @@ Use `.infra/ci/cargo-matrix.json` for feature and dependency compatibility:
 Supported commands are `check`, `build`, `test`, `doc`, `doc-test`, and `clippy`.
 `features` selects named features; `packages` selects workspace packages and
 must be nonempty if present. Without `packages`, checks use `--workspace`.
+Set `locked: true` to pass Cargo's `--locked` flag to each check command;
+the default is `false`. Dependency checks also use `--locked` automatically.
 `allFeatures` cannot be combined with named features or `defaultFeatures: false`.
 Matrix Clippy uses `--all-targets -- -D warnings`; matrix docs use
 `RUSTDOCFLAGS="-D warnings"`; doctests use `cargo test --doc`.

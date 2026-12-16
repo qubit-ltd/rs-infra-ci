@@ -119,6 +119,8 @@ checkout。如果测试或工具要写入共享 fixture，或者依赖串行顺�
 `features` 指定 feature，`packages` 指定 workspace 中的包；`packages` 一旦出现
 就不能为空，省略时使用 `--workspace`。`allFeatures` 不能与指定 feature 或
 `defaultFeatures: false` 同时使用。矩阵 Clippy 带有 `--all-targets -- -D warnings`，
+设置 `locked: true` 可为每条检查命令传入 Cargo 的 `--locked` 标志，默认值为
+`false`。依赖检查也会自动使用 `--locked`。
 文档检查设置 `RUSTDOCFLAGS="-D warnings"`，文档测试调用 `cargo test --doc`。
 项目有效 CI 任务包含全量 `clippy` 任务时，本地执行和 GitHub 矩阵计划会跳过
 矩阵 Clippy；未启用全量任务时，仍按矩阵配置运行。此判断使用完整任务配置，
