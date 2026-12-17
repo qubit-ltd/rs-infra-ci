@@ -39,6 +39,10 @@ on:
         description: Additional verification commands after installing the shared build toolchain
         type: string
         default: ''
+      path_dependency_snapshot:
+        description: Optional JSON snapshot fixing Cargo path dependencies to exact revisions
+        type: string
+        default: ''
       feature-matrix-prefetch:
         description: Fetch locked dependencies before the feature matrix
         type: boolean
@@ -100,6 +104,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Check dependency baseline
         run: ./.infra/bin/dependency-update.sh --check
@@ -164,6 +170,8 @@ jobs:
           PROJECT_CLIPPY: ${{ steps.project-toolchains.outputs.clippy_toolchain }}
         run: rustup toolchain install "$PROJECT_CLIPPY" --profile minimal --component clippy
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Install Rustfmt toolchain
         if: runner.os == 'Linux'
@@ -237,6 +245,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - *infra-cache-key
       - *restore-infra-cache
@@ -295,6 +305,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - *select-project-toolchains
       - *install-project-build-toolchain
@@ -358,6 +370,8 @@ jobs:
           toolchain: ${{ steps.coverage-toolchain.outputs.version }}
           components: llvm-tools-preview, rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - &cache-llvm-cov
         name: Cache cargo-llvm-cov
@@ -434,6 +448,8 @@ jobs:
           toolchain: 1.100.1
           components: llvm-tools-preview, rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Validate Cargo path dependencies
         run: cargo +1.100.1 metadata --locked --format-version 1
@@ -476,6 +492,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Build Pages site
         run: ./.infra/bin/infra-tool.sh rs-infra-pages --project "$GITHUB_WORKSPACE" build
@@ -513,6 +531,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Plan configured infrastructure suites
         id: plan
@@ -601,6 +621,8 @@ jobs:
           toolchain: 1.100.1
           components: rust-src
       - name: Prepare local path dependencies
+        env:
+          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}
         run: ./.infra/bin/prepare-local-path-dependencies.sh
       - *select-project-toolchains
       - *install-project-build-toolchain

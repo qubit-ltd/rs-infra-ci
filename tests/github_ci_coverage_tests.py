@@ -69,6 +69,28 @@ class CoverageToolchainTests(unittest.TestCase):
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
         self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)
 
+    def test_optional_path_dependency_snapshot_reaches_every_preparation_consumer(self):
+        self.assertRegex(
+            self.workflow,
+            r"(?m)^      path_dependency_snapshot:\n"
+            r"        description: [^\n]+\n"
+            r"        type: string\n"
+            r"        default: ''$",
+        )
+        preparation_steps = re.findall(
+            r"(?m)^      - name: Prepare local path dependencies\n"
+            r"        env:\n"
+            r"          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: \$\{\{ inputs\.path_dependency_snapshot \}\}\n"
+            r"        run: \.\/\.infra\/bin\/prepare-local-path-dependencies\.sh$",
+            self.workflow,
+        )
+        self.assertEqual(len(preparation_steps), 9)
+        self.assertEqual(
+            self.workflow.count("run: ./.infra/bin/prepare-local-path-dependencies.sh"),
+            9,
+            "every path dependency preparation call must receive the optional snapshot",
+        )
+
     def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
         match = re.search(
             r"(?m)^      - &select-project-toolchains\n"
