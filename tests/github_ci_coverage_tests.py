@@ -1,5 +1,6 @@
 """Behavior checks for the v1 workflow's Rust and coverage toolchain setup."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -43,6 +44,117 @@ class CoverageToolchainTests(unittest.TestCase):
             )
             return result, output.read_text() if output.exists() else ""
 
+    def path_snapshot_initializer(self):
+        match = re.search(
+            r"(?m)^      - &initialize-path-dependency-snapshot\n"
+            r"(?:(?:        .*|\n)\n)*?        run: \|\n((?:          [^\n]*\n|\n)+)",
+            self.workflow,
+        )
+        self.assertIsNotNone(match, "workflow must define the reusable snapshot initializer")
+        return textwrap.dedent(match.group(1))
+
+    def shared_path_dependency_preparer(self):
+        configured = os.environ.get("RS_INFRA_TEST_SHARED_ROOT") or os.environ.get("RS_INFRA_SHARED_ROOT")
+        candidates = [Path(configured)] if configured else []
+        cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        cache_root = cache_home / "qubit/rs-infra/sources/rs-infra-tools"
+        if cache_root.is_dir():
+            candidates.extend(
+                sorted(
+                    (path for path in cache_root.iterdir() if path.is_dir()),
+                    key=lambda path: path.stat().st_mtime,
+                    reverse=True,
+                )
+            )
+        for shared_root in candidates:
+            preparer = shared_root / ".infra/lib/prepare-local-path-dependencies.sh"
+            cargo_preparer = shared_root / ".infra/lib/prepare-cargo-path-dependencies.py"
+            if preparer.is_file() and cargo_preparer.is_file():
+                return shared_root, preparer
+        self.fail(
+            "the real rs-infra-tools path dependency preparer is unavailable; "
+            "run after shared infrastructure setup or set RS_INFRA_TEST_SHARED_ROOT"
+        )
+
+    @staticmethod
+    def git(*args, cwd=None):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, text=True, capture_output=True, check=True
+        ).stdout.strip()
+
+    def make_path_dependency_fixture(self, root, remote):
+        source = root / "qubit-io-source"
+        source.mkdir()
+        self.git("init", "-b", "dev-starfish", str(source))
+        self.git("config", "user.name", "Workflow test", cwd=source)
+        self.git("config", "user.email", "workflow-test@example.invalid", cwd=source)
+        package_source = source / "pkg"
+        (package_source / "src").mkdir(parents=True)
+        (package_source / "Cargo.toml").write_text(
+            '[package]\nname = "fixture-dependency"\nversion = "0.1.0"\nedition = "2021"\nbuild = "build.rs"\n'
+        )
+        (package_source / "build.rs").write_text(
+            'use std::process::Command;\n'
+            'fn main() {\n'
+            '    println!("cargo:rerun-if-changed=revision.txt");\n'
+            '    let output = Command::new("git").args(["rev-parse", "HEAD"]).output().unwrap();\n'
+            '    assert!(output.status.success());\n'
+            '    println!("cargo:rustc-env=FIXTURE_GIT_HEAD={}", String::from_utf8(output.stdout).unwrap().trim());\n'
+            '}\n'
+        )
+        (package_source / "src/lib.rs").write_text('pub fn revision() -> &\'static str { env!("FIXTURE_GIT_HEAD") }\n')
+        (package_source / "revision.txt").write_text("initial\n")
+        self.git("add", "Cargo.toml", "build.rs", "src", "revision.txt", cwd=package_source)
+        self.git("commit", "-m", "initial", cwd=source)
+        first_sha = self.git("rev-parse", "HEAD", cwd=source)
+        self.git("clone", "--bare", str(source), str(remote))
+        return source, first_sha
+
+    def make_cargo_project(self, project, remote):
+        project.mkdir(parents=True)
+        (project / "Cargo.toml").write_text(
+            '[package]\nname = "fixture-app"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            '[dependencies]\nfixture-dependency = { path = "../dependency/pkg" }\n\n'
+            '[workspace]\n[workspace.metadata.rs-infra.path-dependencies."../dependency"]\n'
+            f'git = "{remote.as_uri()}"\nbranch = "dev-starfish"\n'
+        )
+        (project / "src").mkdir()
+        (project / "src/main.rs").write_text(
+            'fn main() { println!("{}", fixture_dependency::revision()); }\n'
+        )
+        return project
+
+    def advance_path_dependency_branch(self, source, remote):
+        (source / "pkg/revision.txt").write_text("advanced\n")
+        self.git("add", "pkg/revision.txt", cwd=source)
+        self.git("commit", "-m", "advance dev-starfish", cwd=source)
+        self.git("push", str(remote), "dev-starfish", cwd=source)
+        return self.git("rev-parse", "HEAD", cwd=source)
+
+    def run_shared_path_preparation(self, preparer, project, shared_root, environment):
+        return subprocess.run(
+            ["bash", str(preparer)],
+            env={
+                **environment,
+                "RS_INFRA_PROJECT_ROOT": str(project),
+                "RS_INFRA_SHARED_ROOT": str(shared_root),
+                "RS_INFRA_NETWORK_MAX_ATTEMPTS": "1",
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def run_cargo_path_consumer(self, project, environment):
+        return subprocess.run(
+            ["cargo", "run", "--quiet", "--offline", "--manifest-path", str(project / "Cargo.toml")],
+            cwd=project,
+            env=environment,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
     def test_selects_configured_toolchain_without_caller_helper(self):
         for version in ("1.94.0", "1.100.1"):
             with self.subTest(version=version):
@@ -69,7 +181,7 @@ class CoverageToolchainTests(unittest.TestCase):
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
         self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)
 
-    def test_optional_path_dependency_snapshot_reaches_every_preparation_consumer(self):
+    def test_optional_path_dependency_snapshot_is_initialized_for_every_consumer(self):
         self.assertRegex(
             self.workflow,
             r"(?m)^      path_dependency_snapshot:\n"
@@ -77,19 +189,128 @@ class CoverageToolchainTests(unittest.TestCase):
             r"        type: string\n"
             r"        default: ''$",
         )
-        preparation_steps = re.findall(
-            r"(?m)^      - name: Prepare local path dependencies\n"
-            r"        env:\n"
-            r"          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: \$\{\{ inputs\.path_dependency_snapshot \}\}\n"
-            r"        run: \.\/\.infra\/bin\/prepare-local-path-dependencies\.sh$",
-            self.workflow,
-        )
-        self.assertEqual(len(preparation_steps), 9)
+        jobs = re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", self.workflow)
+        consumer_jobs = {
+            jobs[index]: jobs[index + 1]
+            for index in range(1, len(jobs), 2)
+            if "run: ./.infra/bin/prepare-local-path-dependencies.sh" in jobs[index + 1]
+        }
+        expected_jobs = {
+            "dependency-baseline", "verify", "feature-matrix-plan", "feature-matrix",
+            "coverage", "derive-coverage", "pages", "advanced-verification-plan",
+            "advanced-verification", "cross-targets", "feature-tests", "contract-tests",
+            "fuzz-check",
+        }
+        self.assertEqual(set(consumer_jobs), expected_jobs)
+        for name, job in consumer_jobs.items():
+            with self.subTest(job=name):
+                self.assertRegex(job, r"- (?:&|\*)initialize-path-dependency-snapshot")
+                preparation = job.split("- name: Prepare local path dependencies\n", 1)[1].split("\n", 1)[0]
+                self.assertEqual(preparation, "        run: ./.infra/bin/prepare-local-path-dependencies.sh")
+                self.assertNotIn("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT:", job)
         self.assertEqual(
             self.workflow.count("run: ./.infra/bin/prepare-local-path-dependencies.sh"),
-            9,
-            "every path dependency preparation call must receive the optional snapshot",
+            len(expected_jobs),
+            "every path dependency preparation call must inherit the initialized snapshot",
         )
+        initializer_script = self.path_snapshot_initializer()
+        self.assertIn("if: inputs.path_dependency_snapshot != ''", self.workflow)
+        self.assertIn("CI_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}", self.workflow)
+        self.assertIn('json.loads(os.environ["CI_PATH_DEPENDENCY_SNAPSHOT"])', initializer_script)
+        self.assertIn('json.dumps(snapshot, separators=(",", ":"))', initializer_script)
+
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "github-env"
+            snapshot = json.dumps([{
+                "path": "../qubit-io",
+                "url": "https://example.invalid/qubit-io.git",
+                "branch": "dev-starfish",
+                "sha": "3a4c4d732efca1b84d0bda249df20961ef0788a8",
+            }], indent=2)
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", initializer_script],
+                env={**os.environ, "RUNNER_OS": "Linux", "GITHUB_ENV": str(env_file),
+                     "CI_PATH_DEPENDENCY_SNAPSHOT": snapshot},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                env_file.read_text(),
+                'RS_INFRA_PATH_DEPENDENCY_SNAPSHOT=[{"path":"../qubit-io","url":"https://example.invalid/qubit-io.git","branch":"dev-starfish","sha":"3a4c4d732efca1b84d0bda249df20961ef0788a8"}]\n',
+            )
+
+    def test_snapshot_and_omitted_input_preserve_dependency_revision_across_lifecycle(self):
+        self.assertIn("if: inputs.path_dependency_snapshot != ''", self.workflow)
+        initializer_script = self.path_snapshot_initializer()
+        shared_root, preparer = self.shared_path_dependency_preparer()
+        for mode in ("snapshot", "omitted"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                remote = root / "qubit-io.git"
+                source, first_sha = self.make_path_dependency_fixture(root, remote)
+                env_file = root / "github-env"
+                environment = os.environ.copy()
+                environment.pop("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", None)
+
+                if mode == "snapshot":
+                    project = self.make_cargo_project(root / "snapshot-job/project", remote)
+                    snapshot = json.dumps([{
+                        "path": "../dependency",
+                        "url": remote.as_uri(),
+                        "branch": "dev-starfish",
+                        "sha": first_sha,
+                    }], indent=2)
+                    initialized = subprocess.run(
+                        ["bash", "-e", "-o", "pipefail", "-c", initializer_script],
+                        env={**environment, "RUNNER_OS": "Linux", "GITHUB_ENV": str(env_file),
+                             "CI_PATH_DEPENDENCY_SNAPSHOT": snapshot},
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(initialized.returncode, 0, initialized.stderr)
+                    for line in env_file.read_text().splitlines():
+                        key, value = line.split("=", 1)
+                        environment[key] = value
+
+                    checkout = project.parent / "dependency"
+                    prepared = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    initial_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(initial_head, first_sha)
+                    initial_cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(initial_cargo.returncode, 0, initial_cargo.stderr)
+                    self.assertEqual(initial_cargo.stdout.strip(), first_sha)
+
+                    advanced_sha = self.advance_path_dependency_branch(source, remote)
+                    self.assertNotEqual(advanced_sha, first_sha)
+
+                    # The same job checkout and persisted environment stay pinned after branch advancement.
+                    prepared_later = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared_later.returncode, 0, prepared_later.stderr)
+                    later_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(later_head, first_sha)
+                    later_cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(later_cargo.returncode, 0, later_cargo.stderr)
+                    self.assertEqual(later_cargo.stdout.strip(), first_sha)
+                else:
+                    self.assertFalse(env_file.exists())
+                    self.assertNotIn("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", environment)
+                    advanced_sha = self.advance_path_dependency_branch(source, remote)
+                    self.assertNotEqual(advanced_sha, first_sha)
+
+                    # A new job checkout resolves the live branch after it has advanced.
+                    project = self.make_cargo_project(root / "live-job/project", remote)
+                    checkout = project.parent / "dependency"
+                    prepared = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    live_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(live_head, advanced_sha)
+                    cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(cargo.returncode, 0, cargo.stderr)
+                    self.assertEqual(cargo.stdout.strip(), advanced_sha)
 
     def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
         match = re.search(
