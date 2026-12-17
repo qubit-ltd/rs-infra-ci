@@ -69,7 +69,7 @@ class CoverageToolchainTests(unittest.TestCase):
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
         self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)
 
-    def test_optional_path_dependency_snapshot_reaches_every_preparation_consumer(self):
+    def test_optional_path_dependency_snapshot_is_initialized_for_every_consumer(self):
         self.assertRegex(
             self.workflow,
             r"(?m)^      path_dependency_snapshot:\n"
@@ -77,19 +77,58 @@ class CoverageToolchainTests(unittest.TestCase):
             r"        type: string\n"
             r"        default: ''$",
         )
-        preparation_steps = re.findall(
-            r"(?m)^      - name: Prepare local path dependencies\n"
-            r"        env:\n"
-            r"          RS_INFRA_PATH_DEPENDENCY_SNAPSHOT: \$\{\{ inputs\.path_dependency_snapshot \}\}\n"
-            r"        run: \.\/\.infra\/bin\/prepare-local-path-dependencies\.sh$",
-            self.workflow,
-        )
-        self.assertEqual(len(preparation_steps), 9)
+        jobs = re.split(r"(?m)^  ([a-z][a-z0-9-]*):\n", self.workflow)
+        consumer_jobs = {
+            jobs[index]: jobs[index + 1]
+            for index in range(1, len(jobs), 2)
+            if "run: ./.infra/bin/prepare-local-path-dependencies.sh" in jobs[index + 1]
+        }
+        expected_jobs = {
+            "dependency-baseline", "verify", "feature-matrix-plan", "feature-matrix",
+            "coverage", "derive-coverage", "pages", "advanced-verification-plan",
+            "advanced-verification", "cross-targets", "feature-tests", "contract-tests",
+            "fuzz-check",
+        }
+        self.assertEqual(set(consumer_jobs), expected_jobs)
+        for name, job in consumer_jobs.items():
+            with self.subTest(job=name):
+                self.assertRegex(job, r"- (?:&|\*)initialize-path-dependency-snapshot")
+                preparation = job.split("- name: Prepare local path dependencies\n", 1)[1].split("\n", 1)[0]
+                self.assertEqual(preparation, "        run: ./.infra/bin/prepare-local-path-dependencies.sh")
+                self.assertNotIn("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT:", job)
         self.assertEqual(
             self.workflow.count("run: ./.infra/bin/prepare-local-path-dependencies.sh"),
-            9,
-            "every path dependency preparation call must receive the optional snapshot",
+            len(expected_jobs),
+            "every path dependency preparation call must inherit the initialized snapshot",
         )
+        initializer = re.search(
+            r"(?m)^      - &initialize-path-dependency-snapshot\n"
+            r"(?:(?:        .*|\n)\n)*?        run: \|\n((?:          [^\n]*\n|\n)+)",
+            self.workflow,
+        )
+        self.assertIsNotNone(initializer)
+        initializer_script = textwrap.dedent(initializer.group(1))
+        self.assertIn("if: inputs.path_dependency_snapshot != ''", self.workflow)
+        self.assertIn("CI_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}", self.workflow)
+        self.assertIn('json.loads(os.environ["CI_PATH_DEPENDENCY_SNAPSHOT"])', initializer_script)
+        self.assertIn('json.dumps(snapshot, separators=(",", ":"))', initializer_script)
+
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "github-env"
+            snapshot = '{\n  "qubit-io": "3a4c4d732efca1b84d0bda249df20961ef0788a8"\n}'
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", initializer_script],
+                env={**os.environ, "RUNNER_OS": "Linux", "GITHUB_ENV": str(env_file),
+                     "CI_PATH_DEPENDENCY_SNAPSHOT": snapshot},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                env_file.read_text(),
+                'RS_INFRA_PATH_DEPENDENCY_SNAPSHOT={"qubit-io":"3a4c4d732efca1b84d0bda249df20961ef0788a8"}\n',
+            )
 
     def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
         match = re.search(
