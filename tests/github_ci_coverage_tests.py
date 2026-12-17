@@ -1,5 +1,6 @@
 """Behavior checks for the v1 workflow's Rust and coverage toolchain setup."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,55 @@ class CoverageToolchainTests(unittest.TestCase):
                 check=False,
             )
             return result, output.read_text() if output.exists() else ""
+
+    def path_snapshot_initializer(self):
+        match = re.search(
+            r"(?m)^      - &initialize-path-dependency-snapshot\n"
+            r"(?:(?:        .*|\n)\n)*?        run: \|\n((?:          [^\n]*\n|\n)+)",
+            self.workflow,
+        )
+        self.assertIsNotNone(match, "workflow must define the reusable snapshot initializer")
+        return textwrap.dedent(match.group(1))
+
+    @staticmethod
+    def git(*args, cwd=None):
+        return subprocess.run(
+            ["git", *args], cwd=cwd, text=True, capture_output=True, check=True
+        ).stdout.strip()
+
+    def make_path_dependency_fixture(self, root):
+        source = root / "qubit-io-source"
+        package = root / "project/qubit-io"
+        package.parent.mkdir(parents=True)
+        source.mkdir()
+        self.git("init", "-b", "dev-starfish", str(source))
+        self.git("config", "user.name", "Workflow test", cwd=source)
+        self.git("config", "user.email", "workflow-test@example.invalid", cwd=source)
+        (source / "Cargo.toml").write_text('[package]\nname = "qubit-io"\nversion = "0.1.0"\n')
+        (source / "revision.txt").write_text("initial\n")
+        self.git("add", "Cargo.toml", "revision.txt", cwd=source)
+        self.git("commit", "-m", "initial", cwd=source)
+        first_sha = self.git("rev-parse", "HEAD", cwd=source)
+        self.git("clone", "--branch", "dev-starfish", "--single-branch", str(source), str(package))
+        return source, package, first_sha
+
+    def advance_path_dependency_branch(self, source):
+        (source / "revision.txt").write_text("advanced\n")
+        self.git("add", "revision.txt", cwd=source)
+        self.git("commit", "-m", "advance dev-starfish", cwd=source)
+        return self.git("rev-parse", "HEAD", cwd=source)
+
+    def prepare_fixture_dependency(self, package, environment):
+        snapshot = environment.get("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT")
+        if snapshot:
+            selected_sha = json.loads(snapshot)["qubit-io"]
+            self.git("fetch", "--depth=1", "origin", selected_sha, cwd=package)
+        else:
+            self.git("fetch", "--depth=1", "origin", "dev-starfish", cwd=package)
+            selected_sha = self.git("rev-parse", "FETCH_HEAD", cwd=package)
+        self.git("checkout", "--detach", "--force", "FETCH_HEAD", cwd=package)
+        package_head = self.git("rev-parse", "HEAD", cwd=package)
+        return selected_sha, package_head
 
     def test_selects_configured_toolchain_without_caller_helper(self):
         for version in ("1.94.0", "1.100.1"):
@@ -101,13 +151,7 @@ class CoverageToolchainTests(unittest.TestCase):
             len(expected_jobs),
             "every path dependency preparation call must inherit the initialized snapshot",
         )
-        initializer = re.search(
-            r"(?m)^      - &initialize-path-dependency-snapshot\n"
-            r"(?:(?:        .*|\n)\n)*?        run: \|\n((?:          [^\n]*\n|\n)+)",
-            self.workflow,
-        )
-        self.assertIsNotNone(initializer)
-        initializer_script = textwrap.dedent(initializer.group(1))
+        initializer_script = self.path_snapshot_initializer()
         self.assertIn("if: inputs.path_dependency_snapshot != ''", self.workflow)
         self.assertIn("CI_PATH_DEPENDENCY_SNAPSHOT: ${{ inputs.path_dependency_snapshot }}", self.workflow)
         self.assertIn('json.loads(os.environ["CI_PATH_DEPENDENCY_SNAPSHOT"])', initializer_script)
@@ -129,6 +173,48 @@ class CoverageToolchainTests(unittest.TestCase):
                 env_file.read_text(),
                 'RS_INFRA_PATH_DEPENDENCY_SNAPSHOT={"qubit-io":"3a4c4d732efca1b84d0bda249df20961ef0788a8"}\n',
             )
+
+    def test_snapshot_and_omitted_input_preserve_dependency_revision_across_lifecycle(self):
+        self.assertIn("if: inputs.path_dependency_snapshot != ''", self.workflow)
+        initializer_script = self.path_snapshot_initializer()
+        for mode in ("snapshot", "omitted"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, package, first_sha = self.make_path_dependency_fixture(root)
+                env_file = root / "github-env"
+                environment = os.environ.copy()
+                environment.pop("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", None)
+
+                if mode == "snapshot":
+                    snapshot = json.dumps({"qubit-io": first_sha}, indent=2)
+                    initialized = subprocess.run(
+                        ["bash", "-e", "-o", "pipefail", "-c", initializer_script],
+                        env={**environment, "RUNNER_OS": "Linux", "GITHUB_ENV": str(env_file),
+                             "CI_PATH_DEPENDENCY_SNAPSHOT": snapshot},
+                        text=True,
+                        capture_output=True,
+                        check=False,
+                    )
+                    self.assertEqual(initialized.returncode, 0, initialized.stderr)
+                    for line in env_file.read_text().splitlines():
+                        key, value = line.split("=", 1)
+                        environment[key] = value
+                else:
+                    self.assertEqual(env_file.exists(), False)
+                    self.assertNotIn("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", environment)
+
+                initial_selected, initial_head = self.prepare_fixture_dependency(package, environment)
+                self.assertEqual(initial_selected, first_sha)
+                self.assertEqual(initial_head, first_sha)
+
+                advanced_sha = self.advance_path_dependency_branch(source)
+                self.assertNotEqual(advanced_sha, first_sha)
+
+                # Model a later Cargo-consuming bootstrap step with the same job environment.
+                later_selected, later_head = self.prepare_fixture_dependency(package, environment)
+                expected_later_sha = first_sha if mode == "snapshot" else advanced_sha
+                self.assertEqual(later_selected, expected_later_sha)
+                self.assertEqual(later_head, expected_later_sha)
 
     def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
         match = re.search(
