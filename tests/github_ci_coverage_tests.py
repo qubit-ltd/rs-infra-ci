@@ -84,8 +84,6 @@ class CoverageToolchainTests(unittest.TestCase):
 
     def make_path_dependency_fixture(self, root, remote):
         source = root / "qubit-io-source"
-        project = root / "project"
-        project.mkdir()
         source.mkdir()
         self.git("init", "-b", "dev-starfish", str(source))
         self.git("config", "user.name", "Workflow test", cwd=source)
@@ -106,6 +104,14 @@ class CoverageToolchainTests(unittest.TestCase):
         )
         (package_source / "src/lib.rs").write_text('pub fn revision() -> &\'static str { env!("FIXTURE_GIT_HEAD") }\n')
         (package_source / "revision.txt").write_text("initial\n")
+        self.git("add", "Cargo.toml", "build.rs", "src", "revision.txt", cwd=package_source)
+        self.git("commit", "-m", "initial", cwd=source)
+        first_sha = self.git("rev-parse", "HEAD", cwd=source)
+        self.git("clone", "--bare", str(source), str(remote))
+        return source, first_sha
+
+    def make_cargo_project(self, project, remote):
+        project.mkdir(parents=True)
         (project / "Cargo.toml").write_text(
             '[package]\nname = "fixture-app"\nversion = "0.1.0"\nedition = "2021"\n\n'
             '[dependencies]\nfixture-dependency = { path = "../dependency/pkg" }\n\n'
@@ -116,11 +122,7 @@ class CoverageToolchainTests(unittest.TestCase):
         (project / "src/main.rs").write_text(
             'fn main() { println!("{}", fixture_dependency::revision()); }\n'
         )
-        self.git("add", "Cargo.toml", "build.rs", "src", "revision.txt", cwd=package_source)
-        self.git("commit", "-m", "initial", cwd=source)
-        first_sha = self.git("rev-parse", "HEAD", cwd=source)
-        self.git("clone", "--bare", str(source), str(remote))
-        return source, project, first_sha
+        return project
 
     def advance_path_dependency_branch(self, source, remote):
         (source / "pkg/revision.txt").write_text("advanced\n")
@@ -247,13 +249,13 @@ class CoverageToolchainTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 remote = root / "qubit-io.git"
-                source, project, first_sha = self.make_path_dependency_fixture(root, remote)
-                checkout = root / "dependency"
+                source, first_sha = self.make_path_dependency_fixture(root, remote)
                 env_file = root / "github-env"
                 environment = os.environ.copy()
                 environment.pop("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", None)
 
                 if mode == "snapshot":
+                    project = self.make_cargo_project(root / "snapshot-job/project", remote)
                     snapshot = json.dumps([{
                         "path": "../dependency",
                         "url": remote.as_uri(),
@@ -272,30 +274,43 @@ class CoverageToolchainTests(unittest.TestCase):
                     for line in env_file.read_text().splitlines():
                         key, value = line.split("=", 1)
                         environment[key] = value
+
+                    checkout = project.parent / "dependency"
+                    prepared = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    initial_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(initial_head, first_sha)
+                    initial_cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(initial_cargo.returncode, 0, initial_cargo.stderr)
+                    self.assertEqual(initial_cargo.stdout.strip(), first_sha)
+
+                    advanced_sha = self.advance_path_dependency_branch(source, remote)
+                    self.assertNotEqual(advanced_sha, first_sha)
+
+                    # The same job checkout and persisted environment stay pinned after branch advancement.
+                    prepared_later = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared_later.returncode, 0, prepared_later.stderr)
+                    later_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(later_head, first_sha)
+                    later_cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(later_cargo.returncode, 0, later_cargo.stderr)
+                    self.assertEqual(later_cargo.stdout.strip(), first_sha)
                 else:
                     self.assertFalse(env_file.exists())
                     self.assertNotIn("RS_INFRA_PATH_DEPENDENCY_SNAPSHOT", environment)
+                    advanced_sha = self.advance_path_dependency_branch(source, remote)
+                    self.assertNotEqual(advanced_sha, first_sha)
 
-                prepared = self.run_shared_path_preparation(preparer, project, shared_root, environment)
-                self.assertEqual(prepared.returncode, 0, prepared.stderr)
-                initial_head = self.git("rev-parse", "HEAD", cwd=checkout)
-                self.assertEqual(initial_head, first_sha)
-                initial_cargo = self.run_cargo_path_consumer(project, environment)
-                self.assertEqual(initial_cargo.returncode, 0, initial_cargo.stderr)
-                self.assertEqual(initial_cargo.stdout.strip(), first_sha)
-
-                advanced_sha = self.advance_path_dependency_branch(source, remote)
-                self.assertNotEqual(advanced_sha, first_sha)
-
-                # Run the real preparer again with the job environment before the later Cargo consumer.
-                prepared_later = self.run_shared_path_preparation(preparer, project, shared_root, environment)
-                self.assertEqual(prepared_later.returncode, 0, prepared_later.stderr)
-                later_head = self.git("rev-parse", "HEAD", cwd=checkout)
-                expected_later_sha = first_sha if mode == "snapshot" else advanced_sha
-                self.assertEqual(later_head, expected_later_sha)
-                later_cargo = self.run_cargo_path_consumer(project, environment)
-                self.assertEqual(later_cargo.returncode, 0, later_cargo.stderr)
-                self.assertEqual(later_cargo.stdout.strip(), expected_later_sha)
+                    # A new job checkout resolves the live branch after it has advanced.
+                    project = self.make_cargo_project(root / "live-job/project", remote)
+                    checkout = project.parent / "dependency"
+                    prepared = self.run_shared_path_preparation(preparer, project, shared_root, environment)
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    live_head = self.git("rev-parse", "HEAD", cwd=checkout)
+                    self.assertEqual(live_head, advanced_sha)
+                    cargo = self.run_cargo_path_consumer(project, environment)
+                    self.assertEqual(cargo.returncode, 0, cargo.stderr)
+                    self.assertEqual(cargo.stdout.strip(), advanced_sha)
 
     def test_verify_and_matrix_provision_old_and_current_caller_toolchains(self):
         match = re.search(
