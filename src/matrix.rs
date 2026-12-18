@@ -396,6 +396,20 @@ fn full_clippy_enabled(project: &Path) -> Result<bool> {
     Ok(config.select(&[])?.contains(&Task::Clippy))
 }
 
+/// Determines whether the standalone Clippy task suppresses matrix Clippy.
+///
+/// # Parameters
+///
+/// * `project` - Project directory containing CI configuration.
+/// * `config` - Local matrix settings.
+///
+/// # Errors
+///
+/// Returns an error when CI task configuration cannot be loaded or selected.
+fn suppress_matrix_clippy(project: &Path, config: &LocalConfig) -> Result<bool> {
+    Ok(!config.matrix_clippy_with_full_clippy && full_clippy_enabled(project)?)
+}
+
 /// Produces the Cargo commands for one validated check, including dependency
 /// preparation.
 ///
@@ -414,7 +428,7 @@ fn full_clippy_enabled(project: &Path) -> Result<bool> {
 ///
 /// Returns an error when CI configuration or command parameters are invalid.
 fn commands(project: &Path, config: &LocalConfig, check: &Value, target: &Path) -> Result<Vec<CommandSpec>> {
-    let skip_clippy = full_clippy_enabled(project)?;
+    let skip_clippy = suppress_matrix_clippy(project, config)?;
     let mut result = Vec::new();
     if let Some(dependency) = check.get("dependency") {
         let mut args = vec![
@@ -558,7 +572,7 @@ pub(crate) fn plan(project: &Path, config: &LocalConfig) -> Result<Vec<CommandSp
 /// Returns an error for invalid configuration or more than 256 entries.
 pub(crate) fn github_plan(project: &Path, config: &LocalConfig) -> Result<Value> {
     let checks = checks(project, config)?;
-    let skip_clippy = full_clippy_enabled(project)?;
+    let skip_clippy = suppress_matrix_clippy(project, config)?;
     let include: Vec<Value> = checks
         .iter()
         .flat_map(|check| {
