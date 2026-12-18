@@ -849,7 +849,24 @@ printf '%s|%s|%s\n' "$RUSTC_WRAPPER" "$CARGO_INCREMENTAL" "$CARGO_TARGET_DIR" >>
 
 fn matrix_with_full_clippy() -> TempDir {
     let dir = fixture("tasks = ['feature-matrix', 'clippy']\n");
-    fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"minimal","commands":["check","clippy"],"defaultFeatures":false,"features":["regex"]},{"name":"all","commands":["test","clippy"],"allFeatures":true}]}"#).expect("matrix");
+    fs::write(
+        dir.path().join("Cargo.toml"),
+        "[package]\nname = 'matrix-full-clippy-fixture'\nversion = '0.1.0'\nedition = '2024'\n",
+    )
+    .expect("manifest");
+    fs::create_dir(dir.path().join("src")).expect("source directory");
+    fs::write(dir.path().join("src/lib.rs"), "//! Matrix fixture.\n").expect("source");
+    fs::write(dir.path().join(".infra/ci/cargo-matrix.json"), r#"{"version":1,"checks":[{"name":"minimal","commands":["check","clippy"],"defaultFeatures":false,"features":["regex"]},{"name":"all","commands":["test","clippy"],"allFeatures":true},{"name":"docs","commands":["doc-test"]}]}"#).expect("matrix");
+    dir
+}
+
+fn matrix_with_full_clippy_and_matrix_clippy() -> TempDir {
+    let dir = matrix_with_full_clippy();
+    fs::write(
+        dir.path().join(".infra/ci/ci.toml"),
+        "tasks = ['feature-matrix', 'clippy']\n[local]\nmatrix_clippy_with_full_clippy = true\n",
+    )
+    .expect("matrix Clippy configuration");
     dir
 }
 
@@ -874,9 +891,33 @@ fn test_matrix_plan_skips_clippy_covered_by_full_task() {
     let matrix: serde_json::Value = serde_json::from_slice(&output.stdout).expect("matrix JSON");
     assert_eq!(
         matrix,
-        serde_json::json!({"include":[{"name":"minimal","needs_clippy":false},{"name":"all","needs_clippy":false}]})
+        serde_json::json!({"include":[{"name":"minimal","needs_clippy":false},{"name":"all","needs_clippy":false},{"name":"docs","needs_clippy":false}]})
     );
     assert!(!dir.path().join("calls").exists());
+}
+
+#[test]
+fn test_matrix_plan_keeps_clippy_rows_when_configured_with_full_clippy() {
+    let dir = matrix_with_full_clippy_and_matrix_clippy();
+    let output = run_matrix(&dir, &["plan"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let matrix: serde_json::Value = serde_json::from_slice(&output.stdout).expect("matrix JSON");
+    assert_eq!(
+        matrix,
+        serde_json::json!({"include":[{"name":"minimal","needs_clippy":true},{"name":"all","needs_clippy":true},{"name":"docs","needs_clippy":false}]})
+    );
+    assert!(!dir.path().join("calls").exists());
+}
+
+#[test]
+fn test_matrix_run_keeps_strict_clippy_with_full_clippy_task_enabled() {
+    let dir = matrix_with_full_clippy_and_matrix_clippy();
+    let output = run_matrix(&dir, &["run", "--check", "all"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let calls = fs::read_to_string(dir.path().join("calls")).expect("calls");
+    assert!(calls.contains("test --workspace --all-features"));
+    assert!(calls.contains("clippy --all-targets --workspace --all-features -- -D warnings"));
+    assert_eq!(calls.lines().count(), 2);
 }
 
 #[test]
@@ -895,7 +936,7 @@ fn test_matrix_only_selection_uses_full_configured_tasks() {
     let dir = matrix_with_full_clippy();
     let jobs = workflow(dir.path(), &[Task::FeatureMatrix]).expect("selected matrix workflow");
     assert_eq!(jobs.len(), 1);
-    assert_eq!(jobs[0].commands.len(), 2);
+    assert_eq!(jobs[0].commands.len(), 3);
     assert!(
         jobs[0]
             .commands

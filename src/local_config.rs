@@ -47,6 +47,8 @@ pub(crate) struct LocalConfig {
     pub audit_cached_fallback: bool,
     /// Maximum number of parallel local feature matrix checks.
     pub matrix_jobs: usize,
+    /// Whether matrix Clippy remains enabled when the full Clippy task runs.
+    pub matrix_clippy_with_full_clippy: bool,
     /// Whether adjacent Miri, coverage, and audit tasks may run concurrently.
     pub parallel_verification: bool,
     /// Project-relative matrix configuration path.
@@ -69,6 +71,7 @@ impl Default for LocalConfig {
             verify_package: true,
             audit_cached_fallback: true,
             matrix_jobs: 8,
+            matrix_clippy_with_full_clippy: false,
             parallel_verification: true,
             matrix: ".infra/ci/cargo-matrix.json".into(),
         }
