@@ -44,15 +44,8 @@ jobs:
         run: ./.infra/bin/rust-toolchain.sh install --field clippy_toolchain --component clippy
       - name: Restore configured build toolchain
         run: ./.infra/bin/rust-toolchain.sh install --field build_toolchain --component rustfmt
-      - name: Locate shared infrastructure checkout for workflow tests
-        shell: bash
-        run: |
-          manager_revision=$(git ls-remote https://github.com/qubit-ltd/rs-infra-tools.git refs/heads/main | awk 'NR == 1 { print $1 }')
-          if [[ ! "$manager_revision" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "error: unable to resolve rs-infra-tools main revision" >&2
-            exit 1
-          fi
-          echo "RS_INFRA_TEST_SHARED_ROOT=$HOME/.cache/qubit/rs-infra/sources/rs-infra-tools/$manager_revision" >> "$GITHUB_ENV"
+      - name: Prepare shared path dependency tooling
+        run: ./.infra/bin/prepare-local-path-dependencies.sh
       - name: Test advanced suite matrix planning
         run: python3 tests/advanced_matrix_tests.py
       - name: Test legacy coverage toolchain selection
