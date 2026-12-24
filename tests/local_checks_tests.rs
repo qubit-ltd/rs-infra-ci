@@ -602,6 +602,11 @@ esac
         assert!(!Path::new(miri_path).exists());
         assert!(!Path::new(coverage_path).exists());
     }
+    let temp_root = std::path::absolute(std::env::temp_dir()).expect("absolute temporary root");
+    for output in [&miri, &coverage] {
+        let scratch = Path::new(output.lines().nth(1).expect("job scratch directory"));
+        assert_eq!(scratch.parent(), Some(temp_root.as_path()), "scratch path: {scratch:?}");
+    }
     let budget = std::thread::available_parallelism().unwrap().get() / 2;
     assert_eq!(miri.lines().nth(2).unwrap().parse::<usize>().unwrap(), budget);
     assert_eq!(miri.lines().nth(2), coverage.lines().nth(2));

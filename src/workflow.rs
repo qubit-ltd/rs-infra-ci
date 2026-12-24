@@ -463,21 +463,25 @@ fn execute_job(
             return crate::matrix::run(project, config, execution);
         }
         let private = cpu_budget
-            .map(|_| {
-                tempfile::Builder::new()
+            .map(|_| -> Result<_> {
+                let build = tempfile::Builder::new()
                     .prefix(&job.name)
                     .tempdir_in(execution.target_directory())
+                    .with_context(|| format!("create isolated {} build directory", job.name))?;
+                // sccache binds a startup socket under TMPDIR. Keep its path
+                // independent of the project and Cargo target directory depth.
+                let scratch = tempfile::Builder::new()
+                    .prefix("rs-ci-")
+                    .tempdir()
+                    .with_context(|| format!("create isolated {} temporary directory", job.name))?;
+                Ok((build, scratch))
             })
-            .transpose()
-            .with_context(|| format!("create isolated {} build directory", job.name))?;
+            .transpose()?;
         let mut isolated_env = BTreeMap::new();
-        if let (Some(directory), Some(budget)) = (&private, cpu_budget) {
-            let path = directory.path();
-            let scratch = path.join("tmp");
-            let target = path.join("cargo");
-            std::fs::create_dir_all(&scratch)?;
+        if let (Some((build, scratch)), Some(budget)) = (&private, cpu_budget) {
+            let target = build.path().join("cargo");
             std::fs::create_dir_all(&target)?;
-            let scratch = scratch.to_string_lossy();
+            let scratch = scratch.path().to_string_lossy();
             isolated_env.extend([
                 ("CARGO_TARGET_DIR".into(), target.to_string_lossy().into_owned()),
                 (
