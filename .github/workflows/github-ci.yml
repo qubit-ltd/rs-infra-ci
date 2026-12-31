@@ -63,6 +63,10 @@ on:
         description: Enable GitHub-backed sccache for Rust compilation
         type: boolean
         default: true
+      coverage-link-dead-code:
+        description: Retain coverage counters for inline functions during linking
+        type: boolean
+        default: false
       derive-coverage:
         description: Run derive macro coverage checks and require them for Pages
         type: boolean
@@ -418,7 +422,16 @@ jobs:
           RUSTUP_TOOLCHAIN: ${{ steps.coverage-toolchain.outputs.version }}
           # Preserve counters for inline functions on supported older toolchains.
           CARGO_INCREMENTAL: "1"
-        run: ./.infra/bin/coverage.sh
+          COVERAGE_LINK_DEAD_CODE: ${{ inputs.coverage-link-dead-code }}
+        run: |
+          if [[ "$COVERAGE_LINK_DEAD_CODE" == true ]]; then
+            if [[ ${CARGO_ENCODED_RUSTFLAGS+x} ]]; then
+              export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\x1f'}-Clink-dead-code"
+            else
+              export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-Clink-dead-code"
+            fi
+          fi
+          ./.infra/bin/coverage.sh
       - name: Build project (release)
         if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
         run: |
