@@ -179,7 +179,7 @@ class CoverageToolchainTests(unittest.TestCase):
         self.assertIn('cargo install --root "$tool_root" cargo-llvm-cov --version 0.9.4 --locked', install)
         collect_step = coverage.split("\n      - name:", 1)[0]
         self.assertIn(f"RUSTUP_TOOLCHAIN: {selected}", collect_step)
-        self.assertIn("run: ./.infra/bin/coverage.sh", collect_step)
+        self.assertRegex(collect_step, r"(?m)^          \.\/.infra/bin/coverage\.sh$")
 
     def test_optional_path_dependency_snapshot_is_initialized_for_every_consumer(self):
         self.assertRegex(
